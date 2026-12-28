@@ -1,0 +1,13 @@
+{
+  "Name": "Package Animation sample",
+  "Version": "0.1.0.0",
+  "Id": "LocalAI.PackageAnimationSample",
+  "MinimumGameVersion": "1.1.2.9",
+  "Description": "Sample for modders, without code. Homes get a plain door of one leaf, and the roll in the explosives factory slides to the side while beavers work there. It uses only Package Animation.",
+  "RequiredMods": [
+    {
+      "Id": "LocalAI.PackageAnimation",
+      "MinimumVersion": "0.1.0.0"
+    }
+  ]
+}

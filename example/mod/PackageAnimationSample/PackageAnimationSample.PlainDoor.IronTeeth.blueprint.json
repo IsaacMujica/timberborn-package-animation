@@ -1,0 +1,23 @@
+{
+  "PackageAnimationDoorSpec": {
+    "Id": "PackageAnimationSample.PlainDoor.IronTeeth",
+    "Doorway": "WindowsAtlas.IronTeeth",
+    "WithSpec": "DwellingSpec",
+    "Model": "PackageAnimationSample/PackageAnimationSample.PlainDoor.IronTeeth",
+    "Width": 0.5,
+    "Height": 0.66,
+    "Parts": [
+      {
+        "Node": "Leaf",
+        "Turn": {
+          "X": 0.0,
+          "Y": 100.0,
+          "Z": 0.0
+        }
+      }
+    ],
+    "When": "Passing",
+    "OpenSound": "Environment.PackageAnimation.WoodOpen",
+    "CloseSound": "Environment.PackageAnimation.WoodClose"
+  }
+}

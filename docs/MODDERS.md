@@ -1,0 +1,140 @@
+# Package Animation for modders
+
+Package Animation moves parts of buildings. You write what moves, how far and why in normal blueprint files. There is no code to write and nothing to copy into your mod. On its own the package changes nothing in the game.
+
+It does two things, and you can use each one alone:
+
+| You want to | Write |
+|---|---|
+| Move parts of a building, yours or one of the game's: a shutter, a lid, a flag, a lever | a `PackageAnimationPartsSpec` in that building's blueprint |
+| The same, but your mod should also work without this package | a `PackageAnimationBuildingsSpec` in a file of its own |
+| Put a door into buildings that already have a dark doorway | a `PackageAnimationDoorSpec` in a file of its own |
+
+Add this to your `manifest.json`:
+
+```json
+"RequiredMods": [ { "Id": "LocalAI.PackageAnimation", "MinimumVersion": "0.1.0.0" } ]
+```
+
+That is all your players need. No other mod comes with it.
+
+# Moving parts of a building
+
+Draw the part as a node of its own in your `.timbermesh`, with its origin where it turns or where it shrinks to. Then add this to the building's blueprint:
+
+```json
+"PackageAnimationPartsSpec": {
+  "Parts": [
+    { "Node": "Lid", "When": "Working", "Turn": { "X": -70.0, "Y": 0.0, "Z": 0.0 } },
+    { "Node": "Lantern", "When": "Night", "Slide": { "X": 0.0, "Y": 0.3, "Z": 0.0 } }
+  ],
+  "Opens": 0.6,
+  "Closes": 1.2
+}
+```
+
+| Line | Meaning | When left out |
+|---|---|---|
+| `Node` | The name of the node in the model | needed |
+| `When` | The reason to move, see below | `Passing` |
+| `Turn` | Degrees around X, Y and Z of the part | no turn |
+| `Slide` | Tiles along X, Y and Z of the part | no slide |
+| `Shrink` | How much of the part is gone at the end, 0 to 1 for X, Y and Z, towards its origin. A curtain that rolls up has Y at 0.94 | no change |
+| `Opens`, `Closes` | Seconds of game time for the way there and back | 0.25 and 0.5 |
+| `Waits` | Seconds of real time before the way back | 1 |
+| `OpenSound`, `CloseSound` | See below | silent |
+
+A part can turn, slide and shrink at the same time.
+
+| `When` | The part is moved while |
+|---|---|
+| `Passing` | a beaver or bot goes in or out, or a worker without work sits in the doorway |
+| `Inside` | someone is inside |
+| `Working` | the workshop is working |
+| `Powered` | the building has power and isn't paused |
+| `Night` | it is night |
+
+To change a building of the game, make a file with the same path and name as the game's own, and write only this spec in it. The sample does that with the explosives factory.
+
+## When your mod should also work without this package
+
+The spec above stops the game when the package is missing, because the game doesn't know it then. If you don't want to require the package, write the parts in a file of their own instead, with a `PackageAnimationBuildingsSpec`. It has the same lines, plus the buildings it is for:
+
+```json
+{
+  "PackageAnimationBuildingsSpec": {
+    "Buildings": [ "MyMod.Cottage.Folktails" ],
+    "Parts": [ { "Node": "Leaf", "Turn": { "X": 0.0, "Y": 95.0, "Z": 0.0 } } ]
+  }
+}
+```
+
+- Nothing else may be in that file, and no other file may point to it. Start its name with your mod's name.
+- `Buildings` takes `Lodge.Folktails`, or `Lodge` for every faction.
+- Write the package in `OptionalMods` of your manifest, not in `RequiredMods`.
+- Without the package the game skips the file and writes one warning, "No type found for key", in `Player.log`. The part then stands as you drew it.
+- An ending of `.optional.blueprint.json` doesn't help here: the game still reads such a file when it is for one of your own buildings.
+- If both name the same node, the line in the building's own blueprint wins.
+
+Don't use this for a node that already has an animation of its own. Two animations on one node fight each other.
+
+# Doors for buildings that already exist
+
+Most buildings of the game have a dark doorway and no door. The package finds that doorway in the model: where it is, how large, and which way it looks. It does that only when a mod brings a door file.
+
+```json
+{
+  "PackageAnimationDoorSpec": {
+    "Id": "MyMod.OakDoor.Folktails",
+    "Doorway": "WindowsAtlas.Folktails",
+    "WithSpec": "DwellingSpec",
+    "Model": "MyMod/MyMod.OakDoor.Folktails",
+    "Width": 0.52,
+    "Height": 0.68,
+    "Parts": [ { "Node": "Leaf", "Turn": { "X": 0.0, "Y": 100.0, "Z": 0.0 } } ],
+    "OpenSound": "Environment.PackageAnimation.WoodOpen",
+    "CloseSound": "Environment.PackageAnimation.WoodClose"
+  }
+}
+```
+
+| Line | Meaning |
+|---|---|
+| `Id` | Start it with your mod's name. Start the file's name with it too: two mods with a file of the same name can stop the game |
+| `Doorway` | The material of the dark opening: `WindowsAtlas.Folktails` or `WindowsAtlas.IronTeeth`. One file for each faction |
+| `Buildings` | Only these, as `Lodge.Folktails` or `Lodge` for every faction |
+| `Except` | Never these |
+| `WithSpec` | Only buildings with this spec in their blueprint, such as `DwellingSpec` for homes. This also reaches homes from other mods |
+| `Model` | The path of the `.timbermesh`, without the ending |
+| `Width`, `Height` | The doorway you drew the door for. The door is stretched to each real one. Common sizes: 0.52 by 0.68 for Folktails, 0.60 by 0.68 for Iron Teeth |
+| `Parts`, `When`, `Opens`, `Closes`, `Waits`, sounds | As above. A node that `Parts` doesn't name stands still |
+| `Priority` | See below |
+
+**How to draw it.** The origin is on the floor in the middle of the doorway. X goes right, Y up, and the door looks to -Z. The dark wall is at Z 0, so keep the door in front of it, from about -0.007 on. The frame stands 0.03 to 0.07 in front of the wall and covers the edges by about a tenth. A leaf that hangs on the left side opens outward with a turn of Y 90 to 100, one on the right with -90 to -100. Don't scale or turn a node in the file.
+
+**When two mods bring a door for the same building,** the one that names the building wins, then the one with `WithSpec`, then the one for all. After that the higher `Priority` wins. The order of the mod list doesn't matter. A building never gets two doors: one that has a part of its own with `Passing`, in its blueprint or in a file that names it, keeps its own door and gets none from anyone.
+
+A building gets a door only when it has an entrance and the dark opening is there, upright, 0.35 to 1 tile wide and 0.5 to 1 tile high. Your own buildings get one too when they use the same dark part of the same material. If you don't want that, draw the opening another way.
+
+# Sounds
+
+The package brings four: `Environment.PackageAnimation.WoodOpen`, `WoodClose`, `RollerOpen` and `RollerClose`, all with the same beginning. Each comes in two kinds, a dry and a singing hinge or light and heavy steel, and the game picks one by chance. You can also name any sound the game or another mod has. A name that doesn't exist is silent and gets a line in the log.
+
+Sounds play only within 10 tiles of the camera's listener, and not at high game speed.
+
+# What it costs, and what you get for free
+
+- A part moves only while it is on the screen and at least 1% of the screen's height tall. Anything else stands still, and is in the right place when it comes back into view. Added doors that are too small to see aren't drawn at all.
+- The player can change that size, or switch off movement, sounds or added parts.
+- Beavers never wait for a part, and paths don't change.
+- Nothing is saved. A town opens as before when the player removes the mod, as long as your own mod allows it.
+- Mirrored buildings work.
+- Keep doors small: each node is one more object to draw. Two or three nodes are fine.
+
+# When something doesn't move
+
+Open `Player.log` and look for `[PackageAnimation]`. It names a missing node, model or sound, a wrong `When`, and it lists the kinds of buildings that had a door when the town was loaded. With a mod that loads buildings later, such as Speed Load, a kind that isn't in the town yet gets its door when you first pick it, and isn't in that line.
+
+# The sample
+
+`PackageAnimationSample` is a full mod without code. It gives homes a plain door of one leaf and moves a part of the explosives factory. It uses nothing but this package.

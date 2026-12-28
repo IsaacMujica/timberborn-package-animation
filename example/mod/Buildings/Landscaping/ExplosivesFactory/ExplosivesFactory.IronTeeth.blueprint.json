@@ -1,0 +1,17 @@
+{
+  "PackageAnimationPartsSpec": {
+    "Parts": [
+      {
+        "Node": "#DynamiteRollAnimated.005",
+        "When": "Working",
+        "Slide": {
+          "X": 0.2,
+          "Y": 0.0,
+          "Z": 0.0
+        }
+      }
+    ],
+    "Opens": 2.0,
+    "Closes": 2.0
+  }
+}

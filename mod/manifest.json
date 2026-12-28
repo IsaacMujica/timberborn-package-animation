@@ -1,0 +1,13 @@
+{
+  "Name": "Package Animation",
+  "Version": "0.1.2.0",
+  "Id": "LocalAI.PackageAnimation",
+  "MinimumGameVersion": "1.1.2.9",
+  "Description": "For modders: moving parts for buildings, written in blueprint files. Parts turn, slide or shrink when a beaver passes, when someone is inside, at work, with power or at night. It can also fit a door into the dark doorway of buildings that already exist. It changes nothing by itself and needs no other mod.",
+  "OptionalMods": [
+    {
+      "Id": "eMka.ModSettings",
+      "MinimumVersion": "1.1.1"
+    }
+  ]
+}

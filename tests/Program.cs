@@ -1,0 +1,329 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using Newtonsoft.Json.Linq;
+using PackageAnimation;
+using Timberborn.BlueprintSystem;
+using Timberborn.Timbermesh;
+using Numbers = System.Numerics;
+
+// Usage: Tests <game Managed folder> <build output> <folder with the game's Blueprints> <folder with stock building models> <doors.tsv> [mod folder that brings doors] [how many buildings get one, 78 when left out]
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+AssemblyLoadContext.Default.Resolving += (context, name) =>
+{
+    var path = Path.Combine(args[0], name.Name + ".dll");
+    var unity = Path.Combine(typeof(Checks).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(one => one.Key == "Unity").Value, name.Name + ".dll");
+    if (name.Name.StartsWith("UnityEngine") && File.Exists(unity))
+    {
+        // The package gives engine methods a body, which .NET refuses. Reading and writing it with Cecil leaves the bodies out.
+        using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(unity);
+        // .NET makes these marks when it reads the game's model classes, so their constructors must do nothing instead of failing.
+        foreach (var make in module.MainModule.Types.Where(type => type.Namespace == "JetBrains.Annotations").SelectMany(type => type.Methods).Where(one => one.IsConstructor))
+        {
+            make.Body = new Mono.Cecil.Cil.MethodBody(make);
+            make.Body.GetILProcessor().Emit(Mono.Cecil.Cil.OpCodes.Ret);
+        }
+
+        var clean = new MemoryStream();
+        module.Write(clean);
+        clean.Position = 0;
+        return context.LoadFromStream(clean);
+    }
+
+    return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+};
+return new Checks(args).Run();
+
+internal sealed class Checks
+{
+    private readonly string _built, _blueprints, _models, _known, _mod;
+    private readonly int _expected;
+    private int _failed;
+
+    internal Checks(string[] args)
+    {
+        _built = args[1];
+        _blueprints = args[2];
+        _models = args[3];
+        _known = args[4];
+        _mod = args.Length > 5 ? args[5] : null;
+        _expected = args.Length > 6 ? int.Parse(args[6]) : 78;
+    }
+
+    private void Check(string what, Func<bool> test)
+    {
+        bool ok;
+        try { ok = test(); } catch (Exception error) { ok = false; Console.WriteLine(error); }
+        Console.WriteLine((ok ? "ok    " : "FAIL  ") + what);
+        if (!ok) _failed++;
+    }
+
+    internal int Run()
+    {
+        Doorways();
+        Choosing();
+        Files();
+        Moving();
+        Seeing();
+        Alone();
+        if (_mod != null) Mod();
+        Tones();
+        Console.WriteLine(_failed == 0 ? "All passed" : _failed + " failed");
+        return _failed;
+    }
+
+    private sealed record Building(string Name, Doorway? Door, HashSet<string> Specs, HashSet<string> Materials);
+
+    private List<Building> _buildings;
+
+    private List<Building> Buildings()
+    {
+        if (_buildings != null) return _buildings;
+        _buildings = new List<Building>();
+        var files = Directory.GetFiles(Path.Combine(_blueprints, "Buildings"), "*.blueprint.json", SearchOption.AllDirectories).ToDictionary(file => Path.GetFileName(file).Replace(".blueprint.json", ""));
+        foreach (var file in Directory.GetFiles(_models, "*.Model.timbermesh").OrderBy(file => file, StringComparer.Ordinal))
+        {
+            var name = Path.GetFileName(file).Replace(".Model.timbermesh", "").Replace(".ConstructionStageFinal", "");      // a Wonder's finished look is its last building stage
+            if (!files.TryGetValue(name, out var blueprint)) continue;
+            var all = JObject.Parse(File.ReadAllText(blueprint));
+            if (all["BlockObjectSpec"]?["Entrance"] is not JObject entrance || !(bool)entrance["HasEntrance"]) continue;
+            using var stream = File.OpenRead(file);
+            var model = TimbermeshReader.ReadFromStream(stream);
+            var materials = model.Nodes.SelectMany(node => node.Meshes).Select(mesh => mesh.Material).ToHashSet();
+            var at = entrance["Coordinates"];
+            var door = ModelReader.FindDoorway(model.Nodes, "WindowsAtlas." + name.Split('.').Last(), new Numbers.Vector3((float)at["X"] + .5f, (float)at["Z"] - (float)all["BlockObjectSpec"]["BaseZ"], (float)at["Y"] + 1));
+            _buildings.Add(new Building(name, door, all.Properties().Select(one => one.Name).ToHashSet(), materials));
+        }
+
+        return _buildings;
+    }
+
+    private void Doorways()
+    {
+        var known = File.ReadAllLines(_known).Skip(1).Select(line => line.Split('\t')).ToDictionary(line => line[0]);
+        var found = Buildings().Where(one => one.Door != null).ToDictionary(one => one.Name, one => one.Door.Value);
+        // Two dark panels at an entrance that beavers don't go through as a door: a door style leaves them out by name.
+        var extra = found.Keys.Where(name => !known.ContainsKey(name)).ToList();
+        Console.WriteLine($"      {Buildings().Count} models with an entrance, {found.Count} doorways. Not in the list: {string.Join(", ", extra)}. Missing: {string.Join(", ", known.Keys.Where(name => !found.ContainsKey(name)))}");
+        Check("finds the 78 known doorways", () => known.Count == 78 && known.Keys.All(found.ContainsKey));
+        Check("finds nothing else but the ones that styles leave out", () => extra.All(name => name.StartsWith("Motivatorium.") || name.StartsWith("Airlock.")));
+        Check("sizes and places agree with the measured ones", () =>
+        {
+            var wrong = known.Values.Where(line =>
+            {
+                var door = found[line[0]];
+                var n = line.Skip(1).Select(float.Parse).ToArray();
+                return Math.Abs(door.Height - n[1]) > .02f || Math.Abs(door.Floor.Y - n[3]) > .02f
+                       || (n[5] == 0 && (Math.Abs(door.Width - n[0]) > .02f || Math.Abs(door.Floor.X - door.Width / 2 - n[2]) > .02f || Math.Abs(door.Floor.Z - n[4]) > .03f));
+            }).Select(line => $"{line[0]} {found[line[0]].Floor} {found[line[0]].Outward} {found[line[0]].Width} {found[line[0]].Height}").ToList();
+            wrong.ForEach(Console.WriteLine);
+            return wrong.Count == 0;
+        });
+        Check("turned doorways look out at an angle", () => new[] { "WaterPump.Folktails", "DeepWaterPump.IronTeeth" }.All(name => Math.Abs(Math.Abs(found[name].Outward.X) - .55f) < .12f));
+        // A plain copy of a model wakes its animations without the game's services, and the game stops.
+        Check("the package never copies a game object", () =>
+        {
+            using var package = Mono.Cecil.AssemblyDefinition.ReadAssembly(Directory.GetFiles(_built, "PackageAnimation.dll", SearchOption.AllDirectories).First());
+            var calls = package.MainModule.GetMemberReferences().Select(one => one.Name).ToList();
+            return calls.Count > 50 && !calls.Contains("Instantiate");
+        });
+        Check("no doorway in an empty model", () => DoorwayFinder.Find(new List<Numbers.Vector3>(), new List<Numbers.Vector2>(), default) == null);
+    }
+
+    private static PackageAnimationDoorSpec Door(string id, string[] buildings = null, string[] except = null, string with = null, int priority = 0) => new()
+    {
+        Id = id, Doorway = "W", Model = "m", Width = 1, Height = 1, Priority = priority, WithSpec = with,
+        Buildings = buildings?.ToImmutableArray() ?? default, Except = except?.ToImmutableArray() ?? default,
+        Parts = ImmutableArray.Create(new PackageAnimationPartSpec { Node = "a" })
+    };
+
+    private void Choosing()
+    {
+        string Pick(string building, params PackageAnimationDoorSpec[] doors) => DoorChooser.Choose(doors, building, new[] { "DwellingSpec" }, new[] { "W" })?.Id;
+        Check("no door without a door file", () => Pick("Lodge.Folktails") == null);
+        Check("a named building beats a kind, a kind beats all", () =>
+            Pick("Lodge.Folktails", Door("all", priority: 9), Door("kind", with: "DwellingSpec", priority: 5), Door("named", new[] { "Lodge" })) == "named"
+            && Pick("Lodge.Folktails", Door("all", priority: 9), Door("kind", with: "DwellingSpec")) == "kind");
+        Check("names with and without faction, never half a name", () =>
+            Pick("Lodge.Folktails", Door("a", new[] { "Lodge.Folktails" })) == "a" && Pick("LodgeX.Folktails", Door("a", new[] { "Lodge" })) == null && Pick("Lodge.IronTeeth", Door("a", new[] { "Lodge.Folktails" })) == null);
+        Check("exceptions, priority, and the same choice in any order", () =>
+            Pick("Lodge.Folktails", Door("a", except: new[] { "Lodge" })) == null && Pick("Lodge.Folktails", Door("a"), Door("b", priority: 1)) == "b"
+            && Pick("Lodge.Folktails", Door("b"), Door("a")) == "a" && Pick("Lodge.Folktails", Door("a"), Door("b")) == "a");
+        Check("only for a doorway of its own material", () => DoorChooser.Choose(new[] { Door("a") }, "Lodge", Array.Empty<string>(), new[] { "Other" }) == null);
+        Check("door files with a mistake are named", () => PartBook.Wrong(Door("a")) == null && PartBook.Wrong(Door("")) != null && PartBook.Wrong(Door("a") with { Width = 0 }) != null && PartBook.Wrong(Door("a") with { Parts = default }) != null);
+    }
+
+    private sealed class Book : ISpecService
+    {
+        internal object[] Specs = Array.Empty<object>();
+        public Blueprint GetBlueprint(string path) => throw new NotSupportedException();
+        public T GetSingleSpec<T>() where T : ComponentSpec => Specs.OfType<T>().Single();
+        // The game finds a spec by its exact class.
+        public IEnumerable<T> GetSpecs<T>() where T : ComponentSpec => Specs.Where(one => one.GetType() == typeof(T)).Cast<T>();
+    }
+
+    private void Files()
+    {
+        static ImmutableArray<PackageAnimationPartSpec> Parts(string when, params string[] nodes) => nodes.Select(node => new PackageAnimationPartSpec { Node = node, When = when }).ToImmutableArray();
+        var book = new PartBook(new Book { Specs = new object[]
+        {
+            new PackageAnimationBuildingsSpec { Buildings = ImmutableArray.Create("My.Cottage"), Parts = Parts(null, "Leaf", "Lid") },
+            new PackageAnimationBuildingsSpec { Buildings = ImmutableArray.Create("My.Mill.Folktails"), Parts = Parts("Working", "Lid") },
+            new PackageAnimationBuildingsSpec { Parts = Parts(null, "Leaf") }
+        } });
+        Check("a file of its own reaches only the buildings it names", () => book.PlansFor("My.Cottage.IronTeeth", null).Count == 2 && book.PlansFor("My.Mill.Folktails", null).Count == 1 && book.PlansFor("My.Mill.IronTeeth", null).Count == 0 && book.PlansFor("Lodge.Folktails", null).Count == 0);
+        Check("the building's own line wins over a file", () => book.PlansFor("My.Cottage.Folktails", new PackageAnimationPartsSpec { Parts = Parts("Night", "Lid") }) is { Count: 2 } both && both["Lid"].When == Reason.Night && both["Leaf"].When == Reason.Passing);
+        Check("only a part that moves for someone who passes is a door of its own", () => book.HasOwnDoor("My.Cottage.Folktails", null) && !book.HasOwnDoor("My.Mill.Folktails", null) && !book.HasOwnDoor("Lodge.Folktails", null)
+            && book.HasOwnDoor("Lodge.Folktails", new PackageAnimationPartsSpec { Parts = Parts("Passing", "Leaf") }));
+    }
+
+    private void Moving()
+    {
+        Check("opens, waits, closes", () =>
+        {
+            var mover = new Mover();
+            mover.Ask(0, 1);
+            mover.Step(.125f, .25f, .5f);
+            var half = mover.At;
+            mover.Step(.2f, .25f, .5f);
+            mover.Forget(.99f);
+            var open = mover.At == 1 && mover.Resting && mover.Wanted;
+            mover.Forget(1f);
+            mover.Step(.25f, .25f, .5f);
+            var closing = mover.At;
+            mover.Step(9, .25f, .5f);
+            return half == .5f && open && closing == .5f && mover.At == 0 && mover.Resting;
+        });
+        Check("turns round when someone comes while it closes", () =>
+        {
+            var mover = new Mover();
+            mover.Ask(0, 1);
+            mover.Snap();
+            mover.Forget(2);
+            mover.Step(.25f, .25f, .5f);
+            mover.Ask(2, 1);
+            mover.Step(.125f, .25f, .5f);
+            return mover.At == 1f;
+        });
+        Check("no time between ends means at once", () =>
+        {
+            var mover = new Mover();
+            mover.Ask(0, 1);
+            mover.Step(0, 0, 0);
+            return mover.At == 1;
+        });
+        Check("a paused game moves nothing", () =>
+        {
+            var mover = new Mover();
+            mover.Ask(0, 1);
+            mover.Step(0, .25f, .5f);
+            return mover.At == 0;
+        });
+    }
+
+    private void Seeing()
+    {
+        // The game's camera: 16:9, looking down the Z axis.
+        static Eye Camera(float fov = 45) => new(default, Numbers.Vector3.UnitZ, Numbers.Vector3.UnitY, 1 / MathF.Tan(fov * MathF.PI / 360) / (16f / 9), 1 / MathF.Tan(fov * MathF.PI / 360));
+        Seen At(float x, float y, float z, Seen before = Seen.Beside, float smallest = .01f, float size = .68f) => Camera().Look(new Numbers.Vector3(x, y, z), size, smallest, before);
+        Check("in the middle, at the edges, outside, behind", () =>
+            At(0, 0, 32) == Seen.Well && At(0, 13, 32) == Seen.Well && At(23, 0, 32) == Seen.Well && At(0, 18, 32) == Seen.Beside && At(30, 0, 32) == Seen.Beside && At(0, 0, -5) == Seen.Beside);
+        Check("right is right: a camera that is turned", () =>
+        {
+            var eye = new Eye(default, Numbers.Vector3.UnitX, Numbers.Vector3.UnitY, 1.36f, 2.41f);
+            return eye.Look(new Numbers.Vector3(32, 0, 20), .68f, .01f, Seen.Well) == Seen.Well && eye.Look(new Numbers.Vector3(0, 0, 32), .68f, .01f, Seen.Well) == Seen.Beside;
+        });
+        Check("too far is too small, a larger part is seen from farther", () => At(0, 0, 150) == Seen.TooSmall && At(0, 0, 150, size: 4) == Seen.Well);
+        Check("no flicker on the line", () =>
+        {
+            var line = .68f * 2.41421f / 2 / .01f;
+            return At(0, 0, line * .97f, Seen.Well) == Seen.Well && At(0, 0, line * .97f, Seen.TooSmall) == Seen.TooSmall && At(0, 0, line * .88f, Seen.TooSmall) == Seen.Well;
+        });
+        Console.WriteLine($"      a door of .68 tiles stops at {.68f * 2.41421f / 2 / .01f:0} tiles with a 45 degree camera");
+    }
+
+    /// <summary>The package is a download of its own: it asks for no other mod of ours, holds no door, and names none.</summary>
+    private void Alone()
+    {
+        var folder = Path.Combine(_built, "PackageAnimation");
+        var manifest = JObject.Parse(File.ReadAllText(Path.Combine(folder, "manifest.json")));
+        Check("requires no other mod", () => manifest["RequiredMods"] is not JArray { Count: > 0 });
+        Check("only Mod Settings is optional", () => manifest["OptionalMods"]!.Select(one => (string)one["Id"]).SequenceEqual(new[] { "eMka.ModSettings" }));
+        Check("brings no model and no blueprint", () => !Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Any(file => file.EndsWith(".timbermesh") || file.Contains(".blueprint")));
+        Check("names no other mod of ours, in any file", () => Directory.GetFiles(folder, "*", SearchOption.AllDirectories).All(file =>
+        {
+            var bytes = File.ReadAllBytes(file);
+            var text = System.Text.Encoding.Latin1.GetString(bytes) + System.Text.Encoding.Unicode.GetString(bytes) + System.Text.Encoding.Unicode.GetString(bytes.Skip(1).ToArray());
+            return new[] { "BetterAnimations", "Better Animations", "BeaverKit", "Beaver Kit" }.All(name => !text.Contains(name));
+        }));
+        Check("the code refers only to the game, Unity and .NET", () =>
+        {
+            using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(Path.Combine(folder, "PackageAnimation.dll"));
+            var other = module.MainModule.AssemblyReferences.Select(one => one.Name).Where(name => !name.StartsWith("Timberborn.") && !name.StartsWith("UnityEngine") && !name.StartsWith("System") && name != "netstandard" && name != "Bindito.Core").ToList();
+            other.ForEach(Console.WriteLine);
+            return other.Count == 0;
+        });
+        Check("only reads where a beaver walks, and never changes it", () =>
+        {
+            using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(Path.Combine(folder, "PackageAnimation.dll"));
+            var used = module.MainModule.GetMemberReferences().Where(one => new[] { "Timberborn.WalkingSystem", "Timberborn.CharacterMovementSystem", "Timberborn.Navigation", "Timberborn.CharacterNavigation" }
+                .Contains(one.DeclaringType.Scope.Name)).Select(one => one.Name).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToList();
+            var fine = new[] { "Stopped", "add_StartedNewPath", "get_PathCorners", "get_Position", "remove_StartedNewPath" };
+            used.Except(fine).ToList().ForEach(Console.WriteLine);
+            return used.Contains("get_PathCorners") && used.All(fine.Contains);
+        });
+        Check("English and Spanish have the same texts, none empty", () =>
+        {
+            var texts = new[] { "enUS", "esES" }.Select(one => File.ReadAllLines(Path.Combine(folder, "Localizations", one + ".csv")).Skip(1).Where(line => line.Length > 0).ToDictionary(line => line.Split(',')[0], line => line.Substring(line.IndexOf(',') + 1).Trim(',', '"', ' '))).ToList();
+            return texts[0].Count == 4 && texts[0].Keys.All(texts[1].ContainsKey) && texts[1].Count == 4 && texts.All(one => one.Values.All(text => text.Length > 5)) && texts[0].All(one => texts[1][one.Key] != one.Value);
+        });
+        Check("without a door file no stock building gets a door", () => Buildings().All(one => DoorChooser.Choose(Array.Empty<PackageAnimationDoorSpec>(), one.Name, one.Specs, one.Materials) == null));
+    }
+
+    /// <summary>A mod that brings doors: every known doorway gets one, and every named part is in its model.</summary>
+    private void Mod()
+    {
+        var files = Directory.GetFiles(_mod, "*.blueprint.json", SearchOption.AllDirectories).ToDictionary(file => file, file => JObject.Parse(File.ReadAllText(file)));
+        var own = files.Values.Where(one => one["PackageAnimationBuildingsSpec"] != null).ToList();
+        if (own.Count > 0) Check("a file for named buildings holds nothing else, and every model has its parts", () => own.All(one => one.Count == 1 && one["PackageAnimationBuildingsSpec"]!["Buildings"]!.All(building =>
+        {
+            using var stream = File.OpenRead(Directory.GetFiles(_mod, building + ".Model.timbermesh", SearchOption.AllDirectories).Single());
+            var names = TimbermeshReader.ReadFromStream(stream).Nodes.Select(node => node.Name).ToList();
+            return one["PackageAnimationBuildingsSpec"]["Parts"]!.All(part => names.Count(name => name == (string)part["Node"]) == 1);
+        })));
+        if (files.Values.All(one => one["PackageAnimationDoorSpec"] == null)) return;
+        static ImmutableArray<string> Names(JToken list) => list is JArray all ? all.Select(one => (string)one).ToImmutableArray() : default;
+        var doors = files.Values.Select(file => file["PackageAnimationDoorSpec"]).Where(one => one != null).Select(one => new PackageAnimationDoorSpec
+        {
+            Id = (string)one["Id"], Doorway = (string)one["Doorway"], Model = (string)one["Model"], Width = (float)one["Width"], Height = (float)one["Height"], WithSpec = (string)one["WithSpec"], When = (string)one["When"],
+            Priority = (int?)one["Priority"] ?? 0, Buildings = Names(one["Buildings"]), Except = Names(one["Except"]), Parts = one["Parts"]!.Select(part => new PackageAnimationPartSpec { Node = (string)part["Node"] }).ToImmutableArray()
+        }).ToList();
+        Check($"{doors.Count} door files without a mistake", () => doors.Count > 0 && doors.All(door => PartBook.Wrong(door) == null) && doors.Select(door => door.Id).Distinct().Count() == doors.Count);
+        Check("each model is there and has the named parts", () => doors.All(door =>
+        {
+            using var stream = File.OpenRead(Path.Combine(_mod, door.Model + ".timbermesh"));
+            var names = TimbermeshReader.ReadFromStream(stream).Nodes.Select(node => node.Name).ToHashSet();
+            return door.Parts.All(part => names.Contains(part.Node));
+        }));
+        var chosen = Buildings().Where(one => one.Door != null).ToDictionary(one => one.Name, one => DoorChooser.Choose(doors, one.Name, one.Specs, one.Materials));
+        Check($"exactly {_expected} buildings get a door", () => chosen.Count(one => one.Value != null) == _expected && (_expected < 78 || chosen.Where(one => one.Value == null).All(one => one.Key.StartsWith("Motivatorium.") || one.Key.StartsWith("Airlock."))));
+        // For drawing the doors in their places outside the game.
+        if (Environment.GetEnvironmentVariable("DOORS_TO") is { } to) File.WriteAllText(to, new JObject(chosen.Where(one => one.Value != null).Select(one =>
+        {
+            var door = Buildings().Single(building => building.Name == one.Key).Door.Value;
+            return new JProperty(one.Key, new JObject { ["style"] = one.Value.Id, ["at"] = new JArray(door.Floor.X, door.Floor.Y, door.Floor.Z), ["out"] = new JArray(door.Outward.X, door.Outward.Z), ["size"] = new JArray(door.Width, door.Height) });
+        })).ToString());
+        foreach (var style in chosen.Where(one => one.Value != null).GroupBy(one => one.Value.Id)) Console.WriteLine($"      {style.Key}: {string.Join(", ", style.Select(one => one.Key.Split('.')[0]))}");
+    }
+
+    private void Tones()
+    {
+        Check("sounds are soft, short and end in silence", () => (from seed in new[] { 1, 2 } from opens in new[] { true, false } from first in new[] { true, false } from sound in new[] { Tunes.Wood(seed, opens, first), Tunes.Roller(seed, opens, first) } select sound).All(sound =>
+            sound.Length < Tunes.Rate * .8 && sound.Max(Math.Abs) <= .31f && sound.Max(Math.Abs) > .2f && Math.Abs(sound[^1]) < .001f && !sound.Any(float.IsNaN)));
+    }
+}

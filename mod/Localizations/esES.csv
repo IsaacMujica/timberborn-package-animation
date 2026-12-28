@@ -1,0 +1,5 @@
+ID,Text,Comment
+PackageAnimation.Setting.Added,"Mostrar las piezas que los mods añaden a otros edificios, como puertas",
+PackageAnimation.Setting.Movement,"Mover las piezas de los edificios",
+PackageAnimation.Setting.Sounds,"Sonidos de las piezas que se mueven",
+PackageAnimation.Setting.Smallest,"Tamaño mínimo que aún se mueve, en milésimas de la altura de la pantalla (habitual: 10)",
