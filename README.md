@@ -4,6 +4,8 @@ A Timberborn mod that moves parts of buildings: a lid, a shutter, a flag or a do
 
 [Steam Workshop page](https://steamcommunity.com/sharedfiles/filedetails/?id=3865283032) · [All my Timberborn mods](https://github.com/IsaacMujica/timberborn-mods)
 
+**This is a tool pack, not the mod that changes your game.** It was made from Better Animations, which needs it, and other mods can build on it too. Better Animations is the mod that gives buildings their doors. It isn't out yet.
+
 ![Doors that open on their own, half open](pictures/01-doors-half-open.jpg)
 
 *These doors come from the sample mod in [example/mod](example/mod). The package brings no doors of its own.*
