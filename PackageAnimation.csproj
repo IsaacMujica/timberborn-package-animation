@@ -3,7 +3,7 @@
        Unity comes from NuGet at build time only. -->
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
-    <Version>0.1.2.0</Version>
+    <Version>0.2.0.0</Version>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Nullable>disable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -18,7 +18,7 @@
     <Compile Include="src/**/*.cs" />
     <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" ExcludeAssets="runtime" />
     <PackageReference Include="System.Collections.Immutable" Version="8.0.0" ExcludeAssets="runtime" />
-    <GameReference Include="Bindito.Core;Timberborn.AssetSystem;Timberborn.BaseComponentSystem;Timberborn.BlockObjectModelSystem;Timberborn.BlockSystem;Timberborn.BlueprintPrefabSystem;Timberborn.BlueprintSystem;Timberborn.Buildings;Timberborn.CameraSystem;Timberborn.CharacterModelSystem;Timberborn.Common;Timberborn.EnterableSystem;Timberborn.EntitySystem;Timberborn.MechanicalSystem;Timberborn.ModManagerScene;Timberborn.Modding;Timberborn.Navigation;Timberborn.SingletonSystem;Timberborn.SoundSystem;Timberborn.TemplateInstantiation;Timberborn.TemplateSystem;Timberborn.TickSystem;Timberborn.Timbermesh;Timberborn.TimbermeshDTO;Timberborn.TimeSystem;Timberborn.WalkingSystem;Timberborn.Workshops" />
+    <GameReference Include="Bindito.Core;Timberborn.AssetSystem;Timberborn.Automation;Timberborn.BaseComponentSystem;Timberborn.BlockObjectModelSystem;Timberborn.BlockSystem;Timberborn.BlueprintPrefabSystem;Timberborn.BlueprintSystem;Timberborn.Buildings;Timberborn.CameraSystem;Timberborn.CharacterModelSystem;Timberborn.Common;Timberborn.DwellingSystem;Timberborn.EnterableSystem;Timberborn.EntitySystem;Timberborn.HazardousWeatherSystem;Timberborn.InventorySystem;Timberborn.MechanicalSystem;Timberborn.Reproduction;Timberborn.Stockpiles;Timberborn.WaterBuildings;Timberborn.WeatherSystem;Timberborn.WindSystem;Timberborn.WorkSystem;Timberborn.ModManagerScene;Timberborn.Modding;Timberborn.Navigation;Timberborn.SingletonSystem;Timberborn.SoundSystem;Timberborn.TemplateInstantiation;Timberborn.TemplateSystem;Timberborn.TickSystem;Timberborn.Timbermesh;Timberborn.TimbermeshDTO;Timberborn.TimeSystem;Timberborn.WalkingSystem;Timberborn.Workshops" />
     <Reference Include="@(GameReference)" HintPath="$(TimberbornManagedDirectory)/%(Identity).dll" Private="false" />
   </ItemGroup>
 </Project>

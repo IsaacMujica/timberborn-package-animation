@@ -14,6 +14,9 @@ namespace PackageAnimation
 
         internal static bool Sounds = true;
 
+        /// <summary>At high game speed only what beavers use goes faster. Off: everything does.</summary>
+        internal static bool Calm = true;
+
         /// <summary>In thousandths of the screen's height. A part that looks smaller than this stands still, and an added part is not drawn.</summary>
         internal static int Smallest = UsualSmallest;
     }

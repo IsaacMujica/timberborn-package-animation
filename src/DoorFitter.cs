@@ -58,6 +58,7 @@ namespace PackageAnimation
         private readonly EntranceNotes _notes;
         private readonly IAssetLoader _assets;
         private readonly StaticMeshBuilder _meshes;
+        private readonly Dictionary<string, Model> _addedModels = new Dictionary<string, Model>();
 
         public DoorFitter(PartBook book, EntranceNotes notes, IAssetLoader assets, StaticMeshBuilder meshes)
         {
@@ -69,10 +70,14 @@ namespace PackageAnimation
 
         public void Postprocess(ImportDetails details)
         {
+            if (!_book.ChangesModels) return;
+            var building = BuildingOf(details.Root);
+            if (!building) return;
+            AddParts(building.name, details);
             if (_book.Doors.Length == 0) return;
             try
             {
-                Fit(details);
+                Fit(building, details);
             }
             catch (Exception error)
             {
@@ -81,10 +86,61 @@ namespace PackageAnimation
             }
         }
 
-        private void Fit(ImportDetails details)
+        private void AddParts(string building, ImportDetails details)
         {
-            var building = BuildingOf(details.Root);
-            var note = building ? _notes.For(building.name) : null;
+            foreach (var added in _book.Added.Where(one => DoorChooser.Covers(one.Buildings, building)))
+            {
+                try
+                {
+                    if (!Place(added, building, details)) continue;
+                    if (!_book.Placed.TryGetValue(added.Id, out var names)) _book.Placed.Add(added.Id, names = new HashSet<string>());
+                    names.Add(building);
+                }
+                catch (Exception error)
+                {
+                    Log.Problem($"{added.Id} is not on {building}: {error}");
+                }
+            }
+        }
+
+        private bool Place(PackageAnimationAddedPartsSpec added, string building, ImportDetails details)
+        {
+            if (!_addedModels.TryGetValue(added.Model, out var model)) _addedModels.Add(added.Model, model = Read(added.Model, added.Id, added.Parts));
+            if (model == null) return false;
+            var any = false;
+            foreach (var place in added.Places)
+            {
+                var under = details.Root;
+                if (!string.IsNullOrEmpty(place.On))
+                {
+                    under = details.CreatedObjectsMap.Where(one => one.Key.Name == place.On).Select(one => one.Value.transform).FirstOrDefault();
+                    if (!under)
+                    {
+                        Log.Once($"{added.Id}: the model of {building} has no part \"{place.On}\" to ride on");
+                        continue;
+                    }
+                }
+
+                var frame = new GameObject("PackageAnimation.Added").transform;
+                frame.SetParent(under, false);
+                frame.localPosition = place.At;
+                frame.localRotation = Quaternion.Euler(place.Turned);
+                frame.localScale = Vector3.one * (place.Size ?? 1f);
+                foreach (var node in model.Nodes.Where(node => node.VertexCount > 0))
+                {
+                    var part = added.Parts.FirstOrDefault(one => one.Node == node.Name);
+                    Build(node, part == null ? null : _book.Plan(part, added), frame, Vector3.one);
+                }
+
+                any = true;
+            }
+
+            return any;
+        }
+
+        private void Fit(Transform building, ImportDetails details)
+        {
+            var note = _notes.For(building.name);
             if (note == null || _book.HasOwnDoor(building.name, note.Parts)) return;
             var nodes = details.CreatedObjectsMap.Keys.ToArray();
             var materials = new HashSet<string>(nodes.SelectMany(node => node.Meshes).Select(mesh => mesh.Material));
@@ -109,16 +165,9 @@ namespace PackageAnimation
 
         private bool Hang(PackageAnimationDoorSpec door, Doorway doorway, Transform root)
         {
-            var file = _assets.LoadSafe<BinaryData>(door.Model);
-            if (!file)
-            {
-                Log.Once($"{door.Id}: there is no model \"{door.Model}\"");
-                return false;
-            }
-
-            Model model;
-            using (var stream = new MemoryStream(file.Bytes)) model = TimbermeshReader.ReadFromStream(stream);
-            foreach (var part in door.Parts.Where(part => model.Nodes.All(node => node.Name != part.Node))) Log.Once($"{door.Id}: its model has no part \"{part.Node}\"");
+            // Read again for each building, because each one stretches it.
+            var model = Read(door.Model, door.Id, door.Parts);
+            if (model == null) return false;
             var frame = new GameObject("PackageAnimation.Door").transform;
             frame.SetParent(root, false);
             frame.localPosition = new Vector3(doorway.Floor.X, doorway.Floor.Y, doorway.Floor.Z);
@@ -129,14 +178,34 @@ namespace PackageAnimation
                 if (node.VertexCount == 0) continue;
                 ModelReader.Stretch(node, size.x, size.y);
                 var plan = door.Parts.FirstOrDefault(part => part.Node == node.Name);
-                var thing = new GameObject(_book.NameFor(plan == null ? null : _book.Plan(plan, door)));
-                _meshes.BuildMesh(thing, node);
-                thing.transform.SetParent(frame, false);
-                thing.transform.localPosition = Vector3.Scale(node.Position.ToVector3(), size);
-                thing.transform.localRotation = node.Rotation.ToQuaternion();
+                Build(node, plan == null ? null : _book.Plan(plan, door), frame, size);
             }
 
             return true;
+        }
+
+        private Model Read(string path, string owner, IEnumerable<PackageAnimationPartSpec> parts)
+        {
+            var file = _assets.LoadSafe<BinaryData>(path);
+            if (!file)
+            {
+                Log.Once($"{owner}: there is no model \"{path}\"");
+                return null;
+            }
+
+            Model model;
+            using (var stream = new MemoryStream(file.Bytes)) model = TimbermeshReader.ReadFromStream(stream);
+            foreach (var part in parts.Where(part => model.Nodes.All(node => node.Name != part.Node))) Log.Once($"{owner}: its model has no part \"{part.Node}\"");
+            return model;
+        }
+
+        private void Build(Node node, PartPlan plan, Transform frame, Vector3 size)
+        {
+            var thing = new GameObject(_book.NameFor(plan));
+            _meshes.BuildMesh(thing, node);
+            thing.transform.SetParent(frame, false);
+            thing.transform.localPosition = Vector3.Scale(node.Position.ToVector3(), size);
+            thing.transform.localRotation = node.Rotation.ToQuaternion();
         }
     }
 

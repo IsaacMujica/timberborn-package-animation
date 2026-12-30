@@ -69,6 +69,10 @@ internal sealed class Checks
         Choosing();
         Files();
         Moving();
+        Levelling();
+        Repeating();
+        AddedFiles();
+        Pacing();
         Seeing();
         Alone();
         if (_mod != null) Mod();
@@ -226,6 +230,118 @@ internal sealed class Checks
         });
     }
 
+    private void Levelling()
+    {
+        Check("a gauge goes to a level, stays there asleep, and goes back down", () =>
+        {
+            var mover = new Mover();
+            mover.Follow(.5f);
+            mover.Step(.1f, .5f, 1f);
+            var rising = mover.At;
+            mover.Step(9, .5f, 1f);
+            var there = mover.At == .5f && mover.Resting;
+            mover.Follow(.25f);
+            mover.Step(.1f, .5f, 1f);
+            var falling = mover.At;
+            mover.Step(9, .5f, 1f);
+            return Math.Abs(rising - .2f) < 1e-5f && there && Math.Abs(falling - .4f) < 1e-5f && mover.At == .25f;
+        });
+        Check("a drop more or less doesn't wake a gauge, and nonsense is empty", () =>
+        {
+            var mover = new Mover();
+            mover.Follow(.5f);
+            mover.Snap();
+            mover.Follow(.5004f);
+            var still = mover.Resting;
+            mover.Follow(float.NaN);
+            var none = mover.Goal == 0f;
+            mover.Follow(7);
+            return still && none && mover.Goal == 1f;
+        });
+        Check("between two levels, and over a line", () => Levels.Between(.5f, 0, 1) == .5f && Levels.Between(.5f, .25f, .75f) == .5f && Levels.Between(.1f, .25f, .75f) == 0 && Levels.Between(.9f, .25f, .75f) == 1
+            && Levels.Between(.98f, .99f, .99f) == 0 && Levels.Between(1, .99f, .99f) == 1 && Levels.Between(0, 0, 0) == 0 && Levels.Between(1, 0, 1) == 1 && Levels.Share(3, 0) == 0 && Levels.Share(1, 4) == .25f);
+        Check("the eight levels are levels, the eleven others are not", () => Enum.GetValues<Reason>().Count(one => one.HasLevel()) == 8 && Enum.GetValues<Reason>().Length == 19 && !Reason.Warning.HasLevel() && Reason.Stock.HasLevel());
+    }
+
+    private void Repeating()
+    {
+        Check("a swing starts at rest, is out half way, and is back", () =>
+        {
+            var wave = new Wave();
+            var start = wave.Swung;
+            wave.Step(1, 2);
+            var half = wave.Swung;
+            wave.Step(1, 2);
+            return start == 0 && Math.Abs(half - 1) < 1e-5f && wave.Phase == 0 && Math.Abs(wave.Swung) < 1e-5f;
+        });
+        Check("a wheel ends its round and stops, and a paused game stops it where it is", () =>
+        {
+            var wave = new Wave();
+            wave.Step(3.5f, 1);
+            wave.Step(0, 1);
+            var on = wave.Phase == .5f && wave.Finish(.25f, 1) && wave.Phase == .75f;
+            return on && !wave.Finish(.5f, 1) && wave.Phase == 0 && !wave.Finish(.5f, 1);
+        });
+    }
+
+    private void AddedFiles()
+    {
+        var said = new List<string>();
+        Log.Listener = said.Add;
+        var part = new PackageAnimationPartSpec { Node = "Lid" };
+        PackageAnimationAddedPartsSpec One(string id, params PackageAnimationPartSpec[] parts) => new()
+        {
+            Id = id, Model = "m", When = "Stock", Buildings = ImmutableArray.Create("Tank"), Places = ImmutableArray.Create(new PackageAnimationPlaceSpec()), Parts = parts.ToImmutableArray()
+        };
+        Check("added parts with a mistake are named", () => PartBook.Wrong(One("a", part)) == null && PartBook.Wrong(One("", part)) != null && PartBook.Wrong(One("a", part) with { Buildings = default }) != null
+            && PartBook.Wrong(One("a", part) with { Places = default }) != null && PartBook.Wrong(One("a")) != null && PartBook.Wrong(One("a", part) with { Model = null }) != null
+            && PartBook.Wrong(One("a", part) with { Places = ImmutableArray.Create(new PackageAnimationPlaceSpec { Size = 0 }) }) != null);
+        var book = new PartBook(new Book { Specs = new object[] { One("b", part), One("a", part), One("a", part with { Node = "Other" }), One("", part) } });
+        Check("only good files count, each Id once, in the same order", () => book.Added.Select(one => one.Id).SequenceEqual(new[] { "a", "b" }) && book.ChangesModels && book.Doors.Length == 0 && said.Count == 2);
+        Check("an added part never counts as a part of the building's own model", () => book.PlansFor("Tank.Folktails", null).Count == 0 && !book.HasOwnDoor("Tank.Folktails", null));
+        Check("a part takes its reason from the file, or names its own", () => book.Plan(part, book.Added[0]).When == Reason.Stock && book.Plan(part with { When = "Wind" }, book.Added[0]).When == Reason.Wind);
+        Check("nothing to add, nothing to change", () => !new PartBook(new Book()).ChangesModels);
+        Check("a file from version 0.1 behaves as before", () => book.Plan(part, Door("d")) is { When: Reason.Passing, From: 0, To: 1, Not: false, Repeats: Repeat.No, Opens: .25f, Closes: .5f, Waits: 1 });
+        Check("repeat and its limits", () => book.Plan(part with { Repeats = "Swing", Every = 0 }, Door("d")) is { Repeats: Repeat.Swing, Every: .1f } && book.Plan(part with { Repeats = "Sideways" }, Door("d")).Repeats == Repeat.No && said.Last().Contains("Sideways"));
+        Log.Listener = null;
+    }
+
+    private void Pacing()
+    {
+        Check("at x7 only the game's clock runs seven times as fast", () =>
+        {
+            var clock = new Clock(0, .07f, 7, 1 / MathF.Sqrt(7), true);
+            return clock.Fast && clock.Seconds(Pace.Game) == .07f && Math.Abs(clock.Seconds(Pace.Normal) - .01f) < 1e-6f && Math.Abs(clock.Seconds(Pace.Calm) - .07f / MathF.Sqrt(7)) < 1e-6f;
+        });
+        Check("x3 is not fast, and at x1 all clocks agree", () => !new Clock(0, .03f, 3, .5f, true).Fast && new Clock(0, .01f, 1, 1, true) is var one && one.Seconds(Pace.Game) == .01f && one.Seconds(Pace.Calm) == .01f && one.Seconds(Pace.Normal) == .01f);
+        Check("a paused game stops every clock", () => new Clock(0, 0, 0, 0, true) is var none && none.Seconds(Pace.Game) == 0 && none.Seconds(Pace.Calm) == 0 && none.Seconds(Pace.Normal) == 0 && !none.Fast);
+        Check("with the calm rule off everything follows the game", () => new Clock(0, .07f, 7, .4f, false) is var all && !all.Fast && all.Seconds(Pace.Normal) == .07f && all.Seconds(Pace.Calm) == .07f);
+        var said = new List<string>();
+        Log.Listener = said.Add;
+        var book = new PartBook(new Book());
+        PartPlan Plan(string when, string pace = null, string repeats = null) => book.Plan(new PackageAnimationPartSpec { Node = "a", When = when, Pace = pace, Repeats = repeats }, Door("d"));
+        Check("each reason has its usual pace, a file can choose another", () => Plan(null).Pace == Pace.Game && Plan("Inside").Pace == Pace.Game && Plan("Working").Pace == Pace.Calm && Plan("Stock").Pace == Pace.Normal && Plan("Night").Pace == Pace.Normal
+            && Plan("Working", "Game").Pace == Pace.Game && Plan("Night", "Slow").Pace == Pace.Normal && said.Single().Contains("Slow"));
+        Check("only what repeats at the normal pace and shows no level is a decoration", () => Plan("Always", null, "Round").OnlyDecorates && !Plan("Night").OnlyDecorates && !Plan("Wind", null, "Round").OnlyDecorates && Plan("Wind", null, "Round").ShowsValue && !Plan("Inside", null, "Swing").OnlyDecorates && !Plan(null).ShowsValue);
+        Log.Listener = null;
+        Check("too much work lets parts rest, little work brings them back one by one", () =>
+        {
+            var budget = new Budget();
+            var now = 0f;
+            void Run(float share, int frames) { for (var i = 0; i < frames; i++) budget.Note(now += .02f, share * .02f, .02f, 80); }
+            Run(.015f, 500);
+            var fine = budget.Resting == 0;
+            Run(.05f, 60);
+            var some = budget.Resting;
+            Run(.05f, 2000);
+            var all = budget.Resting == 80;
+            Run(.001f, 200);
+            var back = budget.Resting;
+            Run(.001f, 4000);
+            return fine && some > 0 && some < 80 && all && back > 60 && back < 80 && budget.Resting == 0;
+        });
+    }
+
     private void Seeing()
     {
         // The game's camera: 16:9, looking down the Z axis.
@@ -277,10 +393,10 @@ internal sealed class Checks
             used.Except(fine).ToList().ForEach(Console.WriteLine);
             return used.Contains("get_PathCorners") && used.All(fine.Contains);
         });
-        Check("English and Spanish have the same texts, none empty", () =>
+        Check("five English texts, the four older ones also in Spanish, none empty", () =>
         {
             var texts = new[] { "enUS", "esES" }.Select(one => File.ReadAllLines(Path.Combine(folder, "Localizations", one + ".csv")).Skip(1).Where(line => line.Length > 0).ToDictionary(line => line.Split(',')[0], line => line.Substring(line.IndexOf(',') + 1).Trim(',', '"', ' '))).ToList();
-            return texts[0].Count == 4 && texts[0].Keys.All(texts[1].ContainsKey) && texts[1].Count == 4 && texts.All(one => one.Values.All(text => text.Length > 5)) && texts[0].All(one => texts[1][one.Key] != one.Value);
+            return texts[0].Count == 5 && texts[1].Count == 4 && texts[1].Keys.All(texts[0].ContainsKey) && texts.All(one => one.Values.All(text => text.Length > 5)) && texts[1].All(one => texts[0][one.Key] != one.Value);
         });
         Check("without a door file no stock building gets a door", () => Buildings().All(one => DoorChooser.Choose(Array.Empty<PackageAnimationDoorSpec>(), one.Name, one.Specs, one.Materials) == null));
     }
@@ -296,6 +412,34 @@ internal sealed class Checks
             var names = TimbermeshReader.ReadFromStream(stream).Nodes.Select(node => node.Name).ToList();
             return one["PackageAnimationBuildingsSpec"]["Parts"]!.All(part => names.Count(name => name == (string)part["Node"]) == 1);
         })));
+        var added = files.Values.Select(file => file["PackageAnimationAddedPartsSpec"]).Where(one => one != null).ToList();
+        if (added.Count > 0) Check($"{added.Count} added parts: each model has its parts, each building exists, and all stays on the building's own tiles", () => added.All(one =>
+        {
+            using var stream = File.OpenRead(Path.Combine(_mod, one["Model"] + ".timbermesh"));
+            var nodes = TimbermeshReader.ReadFromStream(stream).Nodes.ToList();
+            if (!one["Parts"]!.All(part => nodes.Any(node => node.Name == (string)part["Node"]) && Enum.TryParse<Reason>((string)part["When"] ?? (string)one["When"], out _))) return false;
+            foreach (var name in one["Buildings"]!.Select(name => (string)name))
+            {
+                var size = JObject.Parse(File.ReadAllText(Directory.GetFiles(_blueprints, name + ".blueprint.json", SearchOption.AllDirectories).Single()))["BlockObjectSpec"]!["Size"];
+                foreach (var place in one["Places"]!)
+                {
+                    if (place["On"] != null) continue;
+                    var turn = Numbers.Matrix4x4.CreateRotationY((float?)place["Turned"]?["Y"] * MathF.PI / 180 ?? 0);
+                    foreach (var node in nodes)
+                    {
+                        var data = node.VertexProperties.First(two => two.Name == "position").Data;
+                        for (var i = 0; i < data.Length; i += 12)
+                        {
+                            var at = Numbers.Vector3.Transform(new Numbers.Vector3(BitConverter.ToSingle(data, i) + node.Position.X, BitConverter.ToSingle(data, i + 4) + node.Position.Y, BitConverter.ToSingle(data, i + 8) + node.Position.Z), turn);
+                            float x = at.X + (float)place["At"]!["X"], z = at.Z + (float)place["At"]["Z"];
+                            if (x < -.001f || z < -.001f || x > (float)size["X"] + .001f || z > (float)size["Y"] + .001f) { Console.WriteLine($"{one["Id"]} leaves its tiles at {x:0.00} {z:0.00}"); return false; }
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }));
         if (files.Values.All(one => one["PackageAnimationDoorSpec"] == null)) return;
         static ImmutableArray<string> Names(JToken list) => list is JArray all ? all.Select(one => (string)one).ToImmutableArray() : default;
         var doors = files.Values.Select(file => file["PackageAnimationDoorSpec"]).Where(one => one != null).Select(one => new PackageAnimationDoorSpec

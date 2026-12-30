@@ -2,4 +2,5 @@ ID,Text,Comment
 PackageAnimation.Setting.Added,"Show parts that mods add to other buildings, such as doors",
 PackageAnimation.Setting.Movement,"Move parts of buildings",
 PackageAnimation.Setting.Sounds,"Sounds of moving parts",
+PackageAnimation.Setting.Calm,"At high game speed, only parts that beavers use move faster",
 PackageAnimation.Setting.Smallest,"Smallest size that still moves, in thousandths of the screen's height (usual: 10)",

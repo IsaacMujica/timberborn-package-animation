@@ -32,6 +32,7 @@ namespace PackageAnimation
             Bind<PartBook>().AsSingleton();
             Bind<EntranceNotes>().AsSingleton();
             Bind<Doors>().AsSingleton();
+            Bind<TownSigns>().AsSingleton();
             Bind<Stage>().AsSingleton();
             Bind<MovingParts>().AsTransient();
             Bind<DoorWatcher>().AsTransient();

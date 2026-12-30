@@ -28,11 +28,13 @@ namespace PackageAnimation.Settings
 
         public ModSetting<bool> Sounds { get; } = Switch(nameof(Sounds));
 
+        public ModSetting<bool> Calm { get; } = Switch(nameof(Calm));
+
         public ModSetting<int> Smallest { get; } = new ModSetting<int>(Switches.UsualSmallest, Text(nameof(Smallest)));
 
         protected override void OnAfterLoad()
         {
-            foreach (var setting in new[] { Added, Movement, Sounds }) setting.ValueChanged += (_, _) => Apply();
+            foreach (var setting in new[] { Added, Movement, Sounds, Calm }) setting.ValueChanged += (_, _) => Apply();
             Smallest.ValueChanged += (_, _) => Apply();
             Apply();
         }
@@ -46,6 +48,7 @@ namespace PackageAnimation.Settings
             Switches.Added = Added.Value;
             Switches.Movement = Movement.Value;
             Switches.Sounds = Sounds.Value;
+            Switches.Calm = Calm.Value;
             Switches.Smallest = System.Math.Clamp(Smallest.Value, 1, 200);
         }
     }

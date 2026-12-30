@@ -8,8 +8,6 @@ using Timberborn.Buildings;
 using Timberborn.CharacterModelSystem;
 using Timberborn.EnterableSystem;
 using Timberborn.EntitySystem;
-using Timberborn.MechanicalSystem;
-using Timberborn.Workshops;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Numbers = System.Numerics;
@@ -25,19 +23,20 @@ namespace PackageAnimation
         private readonly PartBook _book;
         private readonly Stage _stage;
         private readonly Sounds _sounds;
+        private readonly TownSigns _town;
         private readonly List<Motion> _motions = new List<Motion>();
         private readonly List<Renderer> _added = new List<Renderer>();
         private BlockObjectModelController _models;
         private Enterable _enterable;
-        private Workshop _workshop;
-        private MechanicalNode _power;
+        private BuildingSigns _signs;
         private bool _hiddenByGame, _drawn = true;
 
-        public MovingParts(PartBook book, Stage stage, Sounds sounds)
+        public MovingParts(PartBook book, Stage stage, Sounds sounds, TownSigns town)
         {
             _book = book;
             _stage = stage;
             _sounds = sounds;
+            _town = town;
         }
 
         internal Seen Seen { get; private set; } = Seen.Beside;
@@ -45,6 +44,19 @@ namespace PackageAnimation
         internal bool OnStage { get; set; }
 
         internal bool Busy { get; set; }
+
+        /// <summary>Tells half of the buildings from the other half.</summary>
+        internal int Serial { get; set; }
+
+        internal float Away { get; set; }
+
+        /// <summary>Its decorations and gauges stand still for a while, because the frame has no time left.</summary>
+        internal bool Quiet { get; set; }
+
+        /// <summary>Has something that moves only to look nice.</summary>
+        internal bool Decorates { get; private set; }
+
+        internal bool CanRest { get; private set; }
 
         internal Vector3 Middle { get; private set; }
 
@@ -71,7 +83,7 @@ namespace PackageAnimation
             var name = Name.Replace("(Clone)", "");
             if (_stage.IsPlain(name)) return;
             var plans = _book.PlansFor(name, GetComponent<PackageAnimationPartsSpec>());
-            if (plans.Count > 0 || _book.Doors.Length > 0) Collect(plans);
+            if (plans.Count > 0 || _book.ChangesModels) Collect(plans);
             if (_motions.Count == 0 && _added.Count == 0)
             {
                 _stage.NotePlain(name);
@@ -79,9 +91,8 @@ namespace PackageAnimation
             }
 
             _models = GetComponent<BlockObjectModelController>();
-            _enterable = GetComponent<Enterable>();
-            _workshop = GetComponent<Workshop>();
-            _power = GetComponent<MechanicalNode>();
+            _signs = new BuildingSigns(this, _town);
+            _enterable = _signs.Enterable;
             if (_models && _added.Count > 0) _models.ModelsUpdated += OnModelsUpdated;
         }
 
@@ -98,6 +109,8 @@ namespace PackageAnimation
                 if (motion == null) _motions.Add(motion = new Motion(plan));
                 motion.Parts.Add(new Part(part, plan));
                 HasPassing |= plan.When == Reason.Passing;
+                Decorates |= plan.OnlyDecorates;
+                CanRest |= plan.OnlyDecorates || plan.ShowsValue;
             }
 
             foreach (var node in left) Log.Once($"{Name}: its model has no part \"{node}\"");
@@ -107,6 +120,7 @@ namespace PackageAnimation
         {
             if (_motions.Count == 0 && _added.Count == 0) return;
             Measure();
+            if (_stage.Running) _signs.FinishedAt = Time.unscaledTime;
             _stage.Add(this);
         }
 
@@ -157,27 +171,27 @@ namespace PackageAnimation
         }
 
         /// <summary>Asks for every reason that lasts. The Stage calls it a few times a second for buildings that are on the screen.</summary>
-        internal void LookForReasons(float now, bool night)
+        internal void LookForReasons(float now)
         {
             var wake = false;
             foreach (var motion in _motions)
             {
-                if (IsThere(motion.Plan.When, night)) motion.Mover.Ask(now, motion.Plan.Waits);
-                wake |= motion.Mover.Wanted || !motion.Mover.Resting;
+                var level = LevelFor(motion.Plan, now);
+                if (motion.Plan.When.HasLevel()) motion.Mover.Follow(level);
+                else if (level > 0f) motion.Mover.Ask(now, motion.Plan.Waits);
+                wake |= motion.Busy;
             }
 
             if (wake) _stage.Wake(this);
         }
 
-        private bool IsThere(Reason reason, bool night) => reason switch
+        private float LevelFor(PartPlan plan, float now)
         {
-            Reason.Passing => SomeoneSitsInTheDoor(),
-            Reason.Inside => _enterable && _enterable.NumberOfEnterersInside > 0,
-            Reason.Working => _workshop && _workshop.CurrentlyWorking,
-            Reason.Powered => _power && _power.ActiveAndPowered,
-            Reason.Night => night,
-            _ => false
-        };
+            if (plan.When == Reason.Passing) return SomeoneSitsInTheDoor() ? 1f : 0f;
+            var level = _signs.Level(plan.When, now);
+            level = Levels.Between(level, plan.From, plan.To);
+            return plan.Not ? 1f - level : level;
+        }
 
         /// <summary>A worker without work sits on the doorstep of most workplaces.</summary>
         private bool SomeoneSitsInTheDoor()
@@ -193,31 +207,27 @@ namespace PackageAnimation
         }
 
         /// <summary>One frame. False once everything rests.</summary>
-        internal bool Move(float seconds, float now)
+        internal bool Move(Clock clock)
         {
             var busy = false;
             foreach (var motion in _motions)
             {
-                motion.Mover.Forget(now);
-                if (!motion.Mover.Resting)
-                {
-                    var from = motion.Mover.At;
-                    motion.Mover.Step(seconds, motion.Plan.Opens, motion.Plan.Closes);
-                    if (motion.Mover.At != from) motion.Show();
-                    if (from == 0f && motion.Mover.At > 0f) _sounds.Play(this, motion.Plan.OpenSound);
-                    if (from > 0f && motion.Mover.At == 0f) _sounds.Play(this, motion.Plan.CloseSound);
-                }
-
-                busy |= motion.Mover.Wanted || !motion.Mover.Resting;
+                if (!motion.Plan.When.HasLevel()) motion.Mover.Forget(clock.Now);
+                var from = motion.Mover.At;
+                if (motion.Step(clock, Quiet, Serial)) motion.Show();
+                if (from == 0f && motion.Mover.At > 0f) _sounds.Play(this, motion.Plan.OpenSound);
+                if (from > 0f && motion.Mover.At == 0f) _sounds.Play(this, motion.Plan.CloseSound);
+                busy |= motion.Busy;
             }
 
             return busy;
         }
 
-        internal void See(Seen seen, float now, bool night)
+        internal void See(Seen seen, float now, bool movement)
         {
             if (seen == Seen) return;
             Seen = seen;
+            Quiet = false;
             Redraw();
             if (seen != Seen.Well)
             {
@@ -226,10 +236,28 @@ namespace PackageAnimation
             }
 
             // Back in view: everything is where it belongs at once, as if it had moved all the time.
-            LookForReasons(now, night);
+            if (!movement)
+            {
+                Tell(now);
+                return;
+            }
+
+            LookForReasons(now);
             foreach (var motion in _motions)
             {
-                motion.Mover.Snap();
+                motion.Snap();
+                motion.Show();
+            }
+        }
+
+        /// <summary>For a town without movement: gauges stand where they belong.</summary>
+        internal void Tell(float now)
+        {
+            foreach (var motion in _motions.Where(motion => motion.Plan.Tells))
+            {
+                motion.Mover.Follow(LevelFor(motion.Plan, now));
+                if (motion.Mover.Resting) continue;
+                motion.Snap();
                 motion.Show();
             }
         }
@@ -239,7 +267,7 @@ namespace PackageAnimation
         {
             foreach (var motion in _motions)
             {
-                motion.Mover.Reset();
+                motion.Reset();
                 motion.Show();
             }
         }
@@ -274,11 +302,64 @@ namespace PackageAnimation
             internal readonly List<Part> Parts = new List<Part>();
             internal Mover Mover;
 
+            // Each one starts elsewhere, so that ten workshops don't beat as one. Not the game's own dice, which would change its luck.
+            private static readonly System.Random Dice = new System.Random();
+
+            // At high game speed a decoration gets this many new places in a second.
+            private const float Steps = 15f;
+
+            private Wave _wave;
+            private float _saved;
+
             internal Motion(PartPlan plan) => Plan = plan;
+
+            /// <summary>Must be looked at in the next frame too.</summary>
+            internal bool Busy => !Mover.Resting || Mover.Wanted && (Plan.Repeats != Repeat.No || !Plan.When.HasLevel()) || _wave.Phase > 0f;
+
+            /// <summary>True when something moved.</summary>
+            internal bool Step(Clock clock, bool quiet, int serial)
+            {
+                if (quiet && (Plan.OnlyDecorates || Plan.ShowsValue)) return false;
+                var seconds = clock.Seconds(Plan.Pace);
+                if (clock.Fast && Plan.OnlyDecorates)
+                {
+                    if (serial % 2 != 0) return false;
+                    _saved += seconds;
+                    if (_saved < 1f / Steps) return false;
+                    seconds = _saved;
+                }
+
+                _saved = 0f;
+                var from = Mover.At;
+                // At high speed a door would be a blur, so it is open or shut at once.
+                if (clock.Fast && seconds > 0f && Plan.Pace == Pace.Game && Plan.Repeats == Repeat.No) Mover.Snap();
+                else Mover.Step(seconds, Plan.Opens, Plan.Closes);
+                if (Plan.Repeats == Repeat.No) return Mover.At != from;
+                var before = _wave.Phase;
+                // A wheel in the wind turns faster in a strong one.
+                if (Mover.Wanted || Plan.Repeats == Repeat.Swing && Mover.At > 0f) _wave.Step(Plan.Repeats == Repeat.Round ? seconds * Mover.At : seconds, Plan.Every);
+                else if (Plan.Repeats == Repeat.Round) _wave.Finish(seconds, Plan.Every);
+                else _wave.Start(0f);
+                return _wave.Phase != before || Mover.At != from;
+            }
+
+            internal void Snap()
+            {
+                Mover.Snap();
+                if (Plan.Repeats != Repeat.No) _wave.Start(Mover.Wanted ? (float)Dice.NextDouble() : 0f);
+            }
+
+            internal void Reset()
+            {
+                Mover.Reset();
+                _wave.Start(0f);
+            }
 
             internal void Show()
             {
-                var at = Mover.Eased;
+                var at = Plan.When.HasLevel() ? Mover.At : Mover.Eased;
+                if (Plan.Repeats == Repeat.Swing) at *= _wave.Swung;
+                if (Plan.Repeats == Repeat.Round) at = _wave.Phase;
                 foreach (var part in Parts) part.Show(at);
             }
         }

@@ -7,18 +7,29 @@ using UnityEngine;
 
 namespace PackageAnimation
 {
-    internal enum Reason { Passing, Inside, Working, Powered, Night }
-
     /// <summary>What one part does, ready to use.</summary>
     internal sealed class PartPlan
     {
         internal Reason When;
         internal Vector3 Turn, Slide, Shrink;
-        internal float Opens, Closes, Waits;
+        internal float Opens, Closes, Waits, From, To = 1f, Every = 1f;
+        internal bool Not;
+        internal Repeat Repeats;
+        internal Pace Pace;
+
+        /// <summary>It shows nothing a player needs, so it may stand still when time is short.</summary>
+        internal bool OnlyDecorates => Pace == Pace.Normal && Repeats != Repeat.No && !When.HasLevel();
+
+        internal bool ShowsValue => Pace == Pace.Normal && When.HasLevel();
+
+        /// <summary>It stands at a level, as a gauge does. With movement switched off it still tells the truth, but without moving there.</summary>
+        internal bool Tells => When.HasLevel() && Repeats == Repeat.No;
+
         internal string OpenSound, CloseSound;
 
         internal bool SameTime(PartPlan other) => When == other.When && Opens == other.Opens && Closes == other.Closes && Waits == other.Waits
-                                                  && OpenSound == other.OpenSound && CloseSound == other.CloseSound;
+                                                  && OpenSound == other.OpenSound && CloseSound == other.CloseSound
+                                                  && From == other.From && To == other.To && Every == other.Every && Not == other.Not && Repeats == other.Repeats && Pace == other.Pace;
     }
 
     /// <summary>
@@ -34,12 +45,21 @@ namespace PackageAnimation
         private readonly List<PartPlan> _plans = new List<PartPlan>();
         private ImmutableArray<PackageAnimationDoorSpec> _doors;
         private ImmutableArray<PackageAnimationBuildingsSpec> _files;
+        private ImmutableArray<PackageAnimationAddedPartsSpec> _added;
 
         public PartBook(ISpecService specs) => _specs = specs;
 
         internal ImmutableArray<PackageAnimationDoorSpec> Doors => _doors.IsDefault ? _doors = Read() : _doors;
 
         private ImmutableArray<PackageAnimationBuildingsSpec> Files => _files.IsDefault ? _files = _specs.GetSpecs<PackageAnimationBuildingsSpec>().ToImmutableArray() : _files;
+
+        internal ImmutableArray<PackageAnimationAddedPartsSpec> Added => _added.IsDefault ? _added = ReadAdded() : _added;
+
+        /// <summary>Some file wants to change the models of buildings.</summary>
+        internal bool ChangesModels => Doors.Length > 0 || Added.Length > 0;
+
+        /// <summary>For the log: the buildings that got a part, by the Id of its file.</summary>
+        internal readonly Dictionary<string, HashSet<string>> Placed = new Dictionary<string, HashSet<string>>();
 
         /// <summary>For the log: how many buildings got a door.</summary>
         internal readonly Dictionary<string, string> Fitted = new Dictionary<string, string>();
@@ -85,11 +105,16 @@ namespace PackageAnimation
         internal PartPlan Plan(PackageAnimationPartSpec part, PackageAnimationDoorSpec door) =>
             Plan(part, door.Id, door.When, door.Opens, door.Closes, door.Waits, door.OpenSound, door.CloseSound);
 
+        internal PartPlan Plan(PackageAnimationPartSpec part, PackageAnimationAddedPartsSpec added) =>
+            Plan(part, added.Id, added.When, added.Opens, added.Closes, added.Waits, added.OpenSound, added.CloseSound);
+
         private static PartPlan Plan(PackageAnimationPartSpec part, string owner, string when, float? opens, float? closes, float? waits, string openSound, string closeSound)
         {
+            var reason = ReasonOf(string.IsNullOrEmpty(part.When) ? when : part.When, owner);
             return new PartPlan
             {
-                When = ReasonOf(string.IsNullOrEmpty(part.When) ? when : part.When, owner),
+                When = reason,
+                Pace = PaceOf(part.Pace, reason, owner),
                 Turn = part.Turn,
                 Slide = part.Slide,
                 Shrink = part.Shrink,
@@ -97,7 +122,12 @@ namespace PackageAnimation
                 Closes = Math.Clamp(closes ?? .5f, 0f, 60f),
                 Waits = Math.Clamp(waits ?? 1f, .25f, 60f),
                 OpenSound = openSound,
-                CloseSound = closeSound
+                CloseSound = closeSound,
+                From = Math.Clamp(part.From ?? 0f, 0f, 1f),
+                To = Math.Clamp(part.To ?? 1f, 0f, 1f),
+                Not = part.Not,
+                Repeats = RepeatOf(part.Repeats, owner),
+                Every = Math.Clamp(part.Every ?? 1f, .1f, 600f)
             };
         }
 
@@ -107,6 +137,49 @@ namespace PackageAnimation
             if (Enum.TryParse(text, false, out Reason reason) && Enum.IsDefined(typeof(Reason), reason)) return reason;
             Log.Once($"{owner}: \"{text}\" is no reason to move. Use {string.Join(", ", Enum.GetNames(typeof(Reason)))}. It uses Passing now");
             return Reason.Passing;
+        }
+
+        private static Pace PaceOf(string text, Reason reason, string owner)
+        {
+            if (!string.IsNullOrEmpty(text))
+            {
+                if (Enum.TryParse(text, false, out Pace pace) && Enum.IsDefined(typeof(Pace), pace)) return pace;
+                Log.Once($"{owner}: \"{text}\" is no pace. Use Game, Calm or Normal. It uses the usual one now");
+            }
+
+            // The game's own workshops follow the calm clock.
+            return reason == Reason.Passing || reason == Reason.Inside ? Pace.Game : reason == Reason.Working ? Pace.Calm : Pace.Normal;
+        }
+
+        private static Repeat RepeatOf(string text, string owner)
+        {
+            if (string.IsNullOrEmpty(text)) return Repeat.No;
+            if (Enum.TryParse(text, false, out Repeat repeat) && Enum.IsDefined(typeof(Repeat), repeat)) return repeat;
+            Log.Once($"{owner}: \"{text}\" is no way to repeat. Use Swing or Round. It moves once now");
+            return Repeat.No;
+        }
+
+        private ImmutableArray<PackageAnimationAddedPartsSpec> ReadAdded()
+        {
+            var all = new Dictionary<string, PackageAnimationAddedPartsSpec>();
+            foreach (var added in _specs.GetSpecs<PackageAnimationAddedPartsSpec>())
+            {
+                var wrong = Wrong(added);
+                if (wrong != null) Log.Problem($"the part \"{added.Id}\" is left out: {wrong}");
+                else if (!all.TryAdd(added.Id, added)) Log.Problem($"two parts have the Id \"{added.Id}\", the second one is left out");
+            }
+
+            return all.Values.OrderBy(added => added.Id, StringComparer.Ordinal).ToImmutableArray();
+        }
+
+        internal static string Wrong(PackageAnimationAddedPartsSpec added)
+        {
+            if (string.IsNullOrEmpty(added.Id)) return "it has no Id";
+            if (string.IsNullOrEmpty(added.Model)) return "it has no Model";
+            if (added.Buildings.IsDefaultOrEmpty) return "it names no Buildings";
+            if (added.Places.IsDefaultOrEmpty) return "it has no Places";
+            if (added.Places.Any(place => place.Size is { } size && !(size > 0f))) return "Size must be more than 0";
+            return added.Parts.IsDefaultOrEmpty || added.Parts.Any(part => string.IsNullOrEmpty(part.Node)) ? "Parts is missing, or a part has no Node" : null;
         }
 
         private ImmutableArray<PackageAnimationDoorSpec> Read()
