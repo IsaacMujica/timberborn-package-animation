@@ -89,6 +89,8 @@ namespace PackageAnimation
         private readonly Stockpile _stockpile;
         private readonly Inventories _inventories;
         private readonly Dwelling _dwelling;
+
+        internal bool IsHome => _dwelling;
         private readonly Workplace _workplace;
         private readonly BreedingPod _pod;
         private readonly Automatable _input;

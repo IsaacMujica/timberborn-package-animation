@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Timberborn.BaseComponentSystem;
 using Timberborn.EnterableSystem;
 using Timberborn.EntitySystem;
+using Timberborn.Navigation;
 using Timberborn.WalkingSystem;
 using UnityEngine;
 
@@ -19,64 +20,145 @@ namespace PackageAnimation
         // Faster than any beaver, so that a check is never too late. In tiles for each second of game time.
         private const float Fastest = 12f;
 
-        private readonly Dictionary<Vector3Int, MovingParts> _places = new Dictionary<Vector3Int, MovingParts>();
-        private readonly List<DoorWatcher> _walkers = new List<DoorWatcher>();
-        private int _through;
+        // The same numbers can differ in their last digit; the small step keeps them on one side of a tile's edge.
+        private const float Aside = .013f, Above = .213f;
 
-        internal int Walkers => _walkers.Count;
+        // Doors at the end of a path, and those that a path can lead through.
+        private readonly Dictionary<Vector3Int, MovingParts> _places = new Dictionary<Vector3Int, MovingParts>(), _ways = new Dictionary<Vector3Int, MovingParts>();
+        private readonly StationMarks _stations = new StationMarks();
+        private readonly Rounds<DoorWatcher> _rounds;
+        private readonly Work _work;
+        private readonly int _road;
+        private bool _shown;
+        private float _time, _now;
+
+        public Doors(Work work, NavMeshGroupService groups)
+        {
+            _work = work;
+            _road = groups.GetDefaultGroupId();
+            _rounds = new Rounds<DoorWatcher>(Look, SeesDoor);
+        }
+
+        internal int Walkers => _rounds.Near + _rounds.Far;
+
+        /// <summary>The ones that are looked at in every frame.</summary>
+        internal int Close => _rounds.Near;
+
+        /// <summary>How many new paths were looked at, and how many corners they had.</summary>
+        internal long Paths { get; private set; }
+
+        internal long Corners { get; private set; }
 
         internal void Add(MovingParts door)
         {
-            _places[Tile(door.Inside)] = door;
-            if (door.Through) _through++;
+            var places = door.Through ? _ways : _places;
+            foreach (var place in door.Ways) places[Tile(place)] = door;
+            if (door.Through) Mark(door);
         }
 
         internal void Remove(MovingParts door)
         {
-            if (!door.HasPassing || !_places.TryGetValue(Tile(door.Inside), out var known) || known != door) return;
-            _places.Remove(Tile(door.Inside));
-            if (door.Through) _through--;
+            if (!door.HasPassing) return;
+            var places = door.Through ? _ways : _places;
+            var known = false;
+            foreach (var place in door.Ways)
+            {
+                if (!places.TryGetValue(Tile(place), out var other) || other != door) continue;
+                places.Remove(Tile(place));
+                known = true;
+            }
+
+            if (!known || !door.Through) return;
+            _stations.Clear();
+            foreach (var other in _ways.Values) Mark(other);
+        }
+
+        private void Mark(MovingParts station)
+        {
+            foreach (var place in station.Ways) _stations.Add(Mathf.FloorToInt(place.x + Aside), Mathf.FloorToInt(place.z + Aside));
         }
 
         internal void Clear()
         {
             _places.Clear();
-            _walkers.Clear();
-            _through = 0;
+            _ways.Clear();
+            _stations.Clear();
+            _rounds.Clear();
+            _shown = false;
+            Paths = Corners = 0;
         }
+
+        /// <summary>A door came into view.</summary>
+        internal void Show() => _shown = true;
 
         internal void Follow(DoorWatcher walker)
         {
+            var start = Work.Now;
             walker.Passes.Clear();
-            if (_places.Count == 0 || !Switches.Movement) return;
+            if (_places.Count + _ways.Count > 0 && Switches.Movement) FindDoors(walker);
+            _rounds.Put(walker, walker.Passes.Count == 0 ? After.Done : SeesDoor(walker) ? After.Near : After.Far);
+            _work.Add(Job.Paths, start);
+        }
+
+        private void FindDoors(DoorWatcher walker)
+        {
             var corners = walker.Walker.PathCorners;
             var last = corners.Count - 1;
             if (last < 1) return;
-            // Between its ends a path only leads through stations.
-            for (var i = 0; i <= last; i += i == 0 && _through == 0 ? last : 1)
+            Paths++;
+            Corners += last + 1;
+            Note(walker, corners[0].Position, false, false);
+            // Between its ends a path only leads through stations and doors in walls.
+            if (_stations.Any)
             {
-                if (!_places.TryGetValue(Tile(corners[i].Position), out var door) || (i != 0 && i != last && !door.Through)) continue;
-                if ((corners[i].Position - door.Inside).sqrMagnitude > Same * Same || Has(walker.Passes, door)) continue;
-                walker.Passes.Add(new Pass { Door = door, Arrives = i == last });
+                for (var i = 1; i < last; i++)
+                {
+                    var place = corners[i].Position;
+                    // Places on the map are never below zero, so cutting the fraction off is enough.
+                    if (!_stations.Maybe((int)(place.x + Aside), (int)(place.z + Aside))) continue;
+                    if (Crossing.UsesDoor(corners[i - 1].GroupId, corners[i].GroupId, corners[i + 1].GroupId, _road)) Note(walker, place, true, false);
+                }
             }
 
-            if (walker.Passes.Count == 0 || walker.Watched) return;
-            walker.Watched = true;
-            _walkers.Add(walker);
+            Note(walker, corners[last].Position, false, true);
+        }
+
+        private void Note(DoorWatcher walker, Vector3 place, bool between, bool arrives)
+        {
+            var tile = Tile(place);
+            if (!between && _places.TryGetValue(tile, out var door) && (place - door.Inside).sqrMagnitude <= Same * Same) Note(walker, door, arrives);
+            // A wall with a door can stand on the same tile, inside a building that is open.
+            if (_stations.Any && _ways.TryGetValue(tile, out var way)) Note(walker, way, arrives);
+        }
+
+        private static void Note(DoorWatcher walker, MovingParts door, bool arrives)
+        {
+            if (!Has(walker.Passes, door)) walker.Passes.Add(new Pass { Door = door, Arrives = arrives });
         }
 
         internal void Watch(float now)
         {
-            var time = Time.time;
-            for (var i = _walkers.Count - 1; i >= 0; i--)
+            _time = Time.time;
+            _now = now;
+            _rounds.Go(_shown);
+            _shown = false;
+        }
+
+        private After Look(DoorWatcher walker)
+        {
+            if (walker.Passes.Count > 0 && Check(walker, _time, _now) && walker.Passes.Count > 0) return SeesDoor(walker) ? After.Near : After.Far;
+            walker.Passes.Clear();
+            return After.Done;
+        }
+
+        private static bool SeesDoor(DoorWatcher walker)
+        {
+            foreach (var pass in walker.Passes)
             {
-                var walker = _walkers[i];
-                if (walker.Passes.Count > 0 && Check(walker, time, now)) continue;
-                walker.Watched = false;
-                walker.Passes.Clear();
-                _walkers[i] = _walkers[_walkers.Count - 1];
-                _walkers.RemoveAt(_walkers.Count - 1);
+                if (pass.Door.Seen == Seen.Well) return true;
             }
+
+            return false;
         }
 
         private static bool Check(DoorWatcher walker, float time, float now)
@@ -121,8 +203,7 @@ namespace PackageAnimation
             return false;
         }
 
-        // The same numbers can differ in their last digit; the small step keeps them on one side of a tile's edge.
-        private static Vector3Int Tile(Vector3 place) => Vector3Int.FloorToInt(place + new Vector3(.013f, .213f, .013f));
+        private static Vector3Int Tile(Vector3 place) => Vector3Int.FloorToInt(place + new Vector3(Aside, Above, Aside));
     }
 
     internal struct Pass
@@ -133,7 +214,7 @@ namespace PackageAnimation
     }
 
     /// <summary>On every beaver and bot. It only listens for new paths, and only when the town can have a door.</summary>
-    public sealed class DoorWatcher : BaseComponent, IAwakableComponent, IDeletableEntity
+    public sealed class DoorWatcher : BaseComponent, IAwakableComponent, IDeletableEntity, IWalks
     {
         private readonly Doors _doors;
 
@@ -145,7 +226,9 @@ namespace PackageAnimation
 
         internal Enterer Enterer { get; private set; }
 
-        internal bool Watched { get; set; }
+        public int Spot { get; set; } = -1;
+
+        public bool Far { get; set; }
 
         internal bool Alive { get; private set; } = true;
 

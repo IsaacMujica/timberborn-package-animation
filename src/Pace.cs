@@ -57,7 +57,7 @@ namespace PackageAnimation
         internal bool Note(float now, float work, float frame, int could)
         {
             if (frame <= 0f) return false;
-            _share += (work / frame - _share) * .05f;
+            _share += (Math.Min(work / frame, 1f) - _share) * .05f;
             if (now < _next) return false;
             _next = now + Every;
             var before = Resting;

@@ -1,6 +1,6 @@
 {
   "Name": "Package Animation",
-  "Version": "0.2.0.0",
+  "Version": "0.2.0.2",
   "Id": "LocalAI.PackageAnimation",
   "MinimumGameVersion": "1.1.2.9",
   "Description": "For modders: moving parts for buildings, written in blueprint files. Parts turn, slide or shrink for 19 reasons, such as a beaver that passes, work, night, bad weather or how full a store is. They can be put on buildings that already exist, and doors find their doorway by themselves. It changes nothing by itself and needs no other mod.",

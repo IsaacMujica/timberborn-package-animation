@@ -31,6 +31,7 @@ namespace PackageAnimation
             Bind<Sounds>().AsSingleton();
             Bind<PartBook>().AsSingleton();
             Bind<EntranceNotes>().AsSingleton();
+            Bind<Work>().AsSingleton();
             Bind<Doors>().AsSingleton();
             Bind<TownSigns>().AsSingleton();
             Bind<Stage>().AsSingleton();

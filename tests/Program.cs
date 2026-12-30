@@ -384,12 +384,53 @@ internal sealed class Checks
             other.ForEach(Console.WriteLine);
             return other.Count == 0;
         });
+        Check("beavers far away are looked at in one of eight frames, and doors open exactly as before", Rounds);
+        Check("a station's door opens for who changes ways there, not for who stays in the tube", () =>
+        {
+            const int road = 0, tube = 2;
+            // A path as the game notes it: each step has a kind, written at its start or at its end.
+            bool At(int[] steps, int corner, bool atStart)
+            {
+                int Kind(int i) => atStart ? steps[Math.Min(i, steps.Length - 1)] : steps[Math.Max(i - 1, 0)];
+                return Crossing.UsesDoor(Kind(corner - 1), Kind(corner), Kind(corner + 1), road);
+            }
+
+            return new[] { true, false }.All(atStart => At(new[] { road, road, tube, tube, tube }, 2, atStart) && At(new[] { tube, tube, tube, road, road }, 3, atStart)
+                && !At(new[] { tube, tube, tube, tube, tube, tube }, 3, atStart) && At(new[] { road, road, road, road, road }, 2, atStart));
+        });
+        Check("no station is missed by the fast look, and most other tiles are passed over", () =>
+        {
+            var dice = new Random(7);
+            var marks = new StationMarks();
+            var real = Enumerable.Range(0, 40).Select(_ => (X: dice.Next(256), Z: dice.Next(256))).ToHashSet();
+            if (marks.Any || marks.Maybe(3, 3)) return false;
+            foreach (var one in real) marks.Add(one.X, one.Z);
+            var maybe = 0;
+            for (var x = 0; x < 256; x++) for (var z = 0; z < 256; z++) maybe += marks.Maybe(x, z) ? 1 : 0;
+            var all = marks.Any && real.All(one => marks.Maybe(one.X, one.Z)) && maybe <= 40 * 16;
+            marks.Clear();
+            return all && !marks.Any && real.All(one => !marks.Maybe(one.X, one.Z));
+        });
+        Check("the timer adds up frames, ticks and builds, and tells only what is new", () =>
+        {
+            var work = new Work();
+            long Ago(double ms) => Work.Now - (long)(ms * System.Diagnostics.Stopwatch.Frequency / 1000);
+            work.Add(Job.Paths, Ago(4));
+            work.Add(Job.Build, Ago(2));
+            var first = work.New(Ago(10));
+            work.Add(Job.Frame, Ago(10));
+            var second = work.New(Work.Now);
+            work.Add(Job.Show, Ago(5));
+            var fine = Math.Abs(first - .016f) < .002f && second < .002f && Math.Abs(work.All - 16) < 2 && Math.Abs(work[Job.Show] - 5) < 1;
+            work.Clear();
+            return fine && work.All == 0 && work.New(Work.Now) < .001f;
+        });
         Check("only reads where a beaver walks, and never changes it", () =>
         {
             using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(Path.Combine(folder, "PackageAnimation.dll"));
             var used = module.MainModule.GetMemberReferences().Where(one => new[] { "Timberborn.WalkingSystem", "Timberborn.CharacterMovementSystem", "Timberborn.Navigation", "Timberborn.CharacterNavigation" }
                 .Contains(one.DeclaringType.Scope.Name)).Select(one => one.Name).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToList();
-            var fine = new[] { "Stopped", "add_StartedNewPath", "get_PathCorners", "get_Position", "remove_StartedNewPath" };
+            var fine = new[] { "GetDefaultGroupId", "Stopped", "add_StartedNewPath", "get_GroupId", "get_PathCorners", "get_Position", "remove_StartedNewPath" };
             used.Except(fine).ToList().ForEach(Console.WriteLine);
             return used.Contains("get_PathCorners") && used.All(fine.Contains);
         });
@@ -399,6 +440,103 @@ internal sealed class Checks
             return texts[0].Count == 5 && texts[1].Count == 4 && texts[1].Keys.All(texts[0].ContainsKey) && texts.All(one => one.Values.All(text => text.Length > 5)) && texts[1].All(one => texts[0][one.Key] != one.Value);
         });
         Check("without a door file no stock building gets a door", () => Buildings().All(one => DoorChooser.Choose(Array.Empty<PackageAnimationDoorSpec>(), one.Name, one.Specs, one.Materials) == null));
+    }
+
+    private sealed class Beaver : IWalks
+    {
+        public int Spot { get; set; } = -1;
+        public bool Far { get; set; }
+        internal readonly List<(int Door, bool Was, float Next, bool Arrives)> Passes = new();
+        internal float At, Speed, End;
+
+        internal Beaver Twin() => new() { At = At, Speed = Speed, End = End };
+    }
+
+    /// <summary>Beavers on one long street of doors, looked at the old way and the new way, with the camera jumping about.</summary>
+    private static bool Rounds()
+    {
+        const int doors = 60, frames = 6000;
+        var dice = new Random(11);
+        var seen = new bool[doors];
+        float time = 0;
+        long oldLooks = 0, newLooks = 0, opened = 0;
+        HashSet<(int, int)> one = new(), two = new();
+        After Look(Beaver b, int id, HashSet<(int, int)> open, ref long looks)
+        {
+            looks++;
+            if (b.At >= b.End) b.Passes.Clear();
+            for (var i = b.Passes.Count - 1; i >= 0; i--)
+            {
+                var pass = b.Passes[i];
+                if (time < pass.Next) continue;
+                var away = Math.Abs(b.At - pass.Door * 10);
+                if (away <= 1f)
+                {
+                    pass.Was = true;
+                    if (seen[pass.Door]) open.Add((id, pass.Door));
+                }
+                else if (pass.Was && away > 1.4f)
+                {
+                    b.Passes.RemoveAt(i);
+                    continue;
+                }
+
+                pass.Next = time + Math.Max(0f, away - 1f) / 12f;
+                b.Passes[i] = pass;
+            }
+
+            return b.Passes.Count == 0 ? After.Done : b.Passes.Any(p => seen[p.Door]) ? After.Near : After.Far;
+        }
+
+        var before = Enumerable.Range(0, 300).Select(_ => new Beaver()).ToArray();
+        var now = before.Select(b => b.Twin()).ToArray();
+        var ids = now.Select((b, i) => (b, i)).ToDictionary(p => p.b, p => p.i);
+        var rounds = new Rounds<Beaver>(b => Look(b, ids[b], two, ref newLooks), b => b.Passes.Any(p => seen[p.Door]));
+        for (var frame = 0; frame < frames; frame++)
+        {
+            time += .09f * 7;
+            for (var i = 0; i < before.Length; i++)
+            {
+                before[i].At = now[i].At = before[i].At + before[i].Speed * .09f * 7;
+                if (before[i].At < before[i].End || dice.Next(6) != 0) continue;
+                int from = dice.Next(doors - 1), to = dice.Next(from + 1, doors);
+                foreach (var b in new[] { before[i], now[i] })
+                {
+                    b.At = from * 10;
+                    b.End = to * 10;
+                    b.Passes.Clear();
+                    b.Passes.Add((from, false, 0, false));
+                    b.Passes.Add((to, false, 0, true));
+                }
+
+                before[i].Speed = now[i].Speed = 2 + (float)dice.NextDouble();
+                rounds.Put(now[i], now[i].Passes.Any(p => seen[p.Door]) ? After.Near : After.Far);
+            }
+
+            var shown = false;
+            if (dice.Next(20) == 0)
+            {
+                var middle = dice.Next(doors);
+                for (var d = 0; d < doors; d++)
+                {
+                    var sees = Math.Abs(d - middle) < 3;
+                    shown |= sees && !seen[d];
+                    seen[d] = sees;
+                }
+            }
+
+            one.Clear();
+            two.Clear();
+            for (var i = 0; i < before.Length; i++) if (before[i].Passes.Count > 0) Look(before[i], i, one, ref oldLooks);
+            rounds.Go(shown);
+            opened += one.Count;
+            if (!one.SetEquals(two)) return false;
+            if (now.Any(b => b.Spot >= 0 && !b.Far && !b.Passes.Any(p => seen[p.Door])) || rounds.Near + rounds.Far != now.Count(b => b.Spot >= 0)) return false;
+        }
+
+        Console.WriteLine($"      {opened} door moments the same; {oldLooks} looks before, {newLooks} now");
+        rounds.Clear();
+        return opened > 1000 && newLooks * 3 < oldLooks && now.All(b => b.Spot == -1);
     }
 
     /// <summary>A mod that brings doors: every known doorway gets one, and every named part is in its model.</summary>

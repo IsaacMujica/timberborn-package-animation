@@ -54,7 +54,7 @@ A part can turn, slide and shrink at the same time.
 
 | `When` | The part is moved while |
 |---|---|
-| `Passing` | a beaver or bot goes in or out, or a worker without work sits in the doorway |
+| `Passing` | a beaver or bot goes in or out, or a worker without work sits in the doorway. A building without an entrance, such as a wall with a door in it: a beaver or bot walks over its ground tiles |
 | `Inside` | someone is inside |
 | `Working` | the workshop is working |
 | `Powered` | the building has power and isn't paused |
@@ -64,6 +64,8 @@ A part can turn, slide and shrink at the same time.
 | `Signal` | its automation signal is on, the one it gets or the one it gives |
 | `Drought`, `Badtide` | that weather is there |
 | `Warning` | bad weather starts the next day |
+
+A door in a wall works this way since version 0.2.0.2, in your own blueprint or in a `PackageAnimationBuildingsSpec`. Your building must let beavers walk over its tiles; the package moves the door and never opens or closes the way. The door opens for everyone who comes onto the tile, also along the wall.
 
 These have every level in between, from 0 to 1. The part goes as far as the level:
 

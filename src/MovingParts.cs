@@ -6,6 +6,7 @@ using Timberborn.BlockObjectModelSystem;
 using Timberborn.BlockSystem;
 using Timberborn.Buildings;
 using Timberborn.CharacterModelSystem;
+using Timberborn.Coordinates;
 using Timberborn.EnterableSystem;
 using Timberborn.EntitySystem;
 using UnityEngine;
@@ -69,8 +70,11 @@ namespace PackageAnimation
 
         internal bool HasPassing { get; private set; }
 
-        /// <summary>Stations: beavers walk through them on their way and never stop inside.</summary>
+        /// <summary>Stations and doors in a wall: beavers walk through them on their way and never stop inside.</summary>
         internal bool Through => !_enterable;
+
+        /// <summary>The tiles that tell of a way through the door: where its beavers end up, and for a station also the tile behind its doorstep.</summary>
+        internal Vector3[] Ways { get; private set; } = Array.Empty<Vector3>();
 
         internal Numbers.Vector3 Place { get; private set; }
 
@@ -79,6 +83,13 @@ namespace PackageAnimation
         internal IEnumerable<string> States => _motions.Select(motion => $"{motion.Plan.When} {motion.Mover.At:0.00}{(motion.Mover.Wanted ? " wanted" : "")}");
 
         public void Awake()
+        {
+            var start = Work.Now;
+            Prepare();
+            _stage.Work.Add(Job.Build, start);
+        }
+
+        private void Prepare()
         {
             var name = Name.Replace("(Clone)", "");
             if (_stage.IsPlain(name)) return;
@@ -119,16 +130,25 @@ namespace PackageAnimation
         public void OnEnterFinishedState()
         {
             if (_motions.Count == 0 && _added.Count == 0) return;
+            var start = Work.Now;
             Measure();
             if (_stage.Running) _signs.FinishedAt = Time.unscaledTime;
             _stage.Add(this);
+            _stage.Work.Add(Job.Build, start);
         }
 
-        public void OnExitFinishedState() => _stage.Remove(this);
+        public void OnExitFinishedState() => Leave();
+
+        private void Leave()
+        {
+            var start = Work.Now;
+            _stage.Remove(this);
+            _stage.Work.Add(Job.Build, start);
+        }
 
         public void DeleteEntity()
         {
-            _stage.Remove(this);
+            Leave();
             if (_models) _models.ModelsUpdated -= OnModelsUpdated;
         }
 
@@ -140,8 +160,33 @@ namespace PackageAnimation
             Gate = Around(_motions.Where(motion => motion.Plan.When == Reason.Passing).SelectMany(motion => motion.Parts).Select(part => part.Renderer)).center;
             Place = new Numbers.Vector3(Middle.x, Middle.y, Middle.z);
             var access = GetComponent<BuildingAccessible>();
-            HasPassing &= access;
-            if (HasPassing) Inside = access.CalculateAccessFromLocalAccess();
+            // Without an entrance and an inside it is something that beavers walk through, such as a door in a wall.
+            var open = !access && Through;
+            HasPassing &= access || open;
+            if (!HasPassing) return;
+            if (open)
+            {
+                MeasureWay();
+                return;
+            }
+
+            Inside = access.CalculateAccessFromLocalAccess();
+            // The middle of a tubeway station lies on the edge between two tiles, and beavers only cross the first one.
+            var block = GetComponent<BlockObject>();
+            Ways = Through && block && block.HasEntrance ? new[] { Inside, CoordinateSystem.GridToWorldCentered(block.PositionedEntrance.DoorstepCoordinates) } : new[] { Inside };
+        }
+
+        /// <summary>The way through is every tile of the building's lowest level.</summary>
+        private void MeasureWay()
+        {
+            var block = GetComponent<BlockObject>();
+            var level = block.CoordinatesAtBaseZ.z;
+            Ways = block.PositionedBlocks.GetOccupiedCoordinates().Where(one => one.z == level).Select(CoordinateSystem.GridToWorldCentered).ToArray();
+            HasPassing = Ways.Length > 0;
+            if (!HasPassing) return;
+            Inside = Ways[0];
+            // Beavers are measured at their feet. The middle of a tall door would be too far above them.
+            Gate = new Vector3(Gate.x, Inside.y, Gate.z);
         }
 
         private Bounds Around(IEnumerable<Renderer> renderers)
@@ -196,7 +241,8 @@ namespace PackageAnimation
         /// <summary>A worker without work sits on the doorstep of most workplaces.</summary>
         private bool SomeoneSitsInTheDoor()
         {
-            if (!_enterable || _enterable.NumberOfEnterersInside == 0) return false;
+            // At home everyone is out of sight.
+            if (!_enterable || _signs.IsHome || _enterable.NumberOfEnterersInside == 0) return false;
             foreach (var one in _enterable.EnterersInside)
             {
                 var model = one.GetComponent<CharacterModel>();
@@ -214,7 +260,7 @@ namespace PackageAnimation
             {
                 if (!motion.Plan.When.HasLevel()) motion.Mover.Forget(clock.Now);
                 var from = motion.Mover.At;
-                if (motion.Step(clock, Quiet, Serial)) motion.Show();
+                if (motion.Step(clock, Quiet, Serial)) motion.Show(_stage.Work);
                 if (from == 0f && motion.Mover.At > 0f) _sounds.Play(this, motion.Plan.OpenSound);
                 if (from > 0f && motion.Mover.At == 0f) _sounds.Play(this, motion.Plan.CloseSound);
                 busy |= motion.Busy;
@@ -246,7 +292,7 @@ namespace PackageAnimation
             foreach (var motion in _motions)
             {
                 motion.Snap();
-                motion.Show();
+                motion.Show(_stage.Work);
             }
         }
 
@@ -258,7 +304,7 @@ namespace PackageAnimation
                 motion.Mover.Follow(LevelFor(motion.Plan, now));
                 if (motion.Mover.Resting) continue;
                 motion.Snap();
-                motion.Show();
+                motion.Show(_stage.Work);
             }
         }
 
@@ -268,12 +314,13 @@ namespace PackageAnimation
             foreach (var motion in _motions)
             {
                 motion.Reset();
-                motion.Show();
+                motion.Show(_stage.Work);
             }
         }
 
         private void OnModelsUpdated(object sender, EventArgs e)
         {
+            var start = Work.Now;
             // The game shows a building as a shadow only when a layer above it is cut away, and gives every part a shadow again.
             foreach (var renderer in _added)
             {
@@ -283,6 +330,7 @@ namespace PackageAnimation
             }
 
             Redraw(true);
+            _stage.Work.Add(Job.Build, start);
         }
 
         internal void Redraw(bool always = false)
@@ -290,10 +338,13 @@ namespace PackageAnimation
             var draw = !_hiddenByGame && Switches.Added && Seen != Seen.TooSmall;
             if (draw == _drawn && !always) return;
             _drawn = draw;
+            var start = Work.Now;
             foreach (var renderer in _added)
             {
                 if (renderer) renderer.forceRenderingOff = !draw;
             }
+
+            _stage.Work.Add(Job.Show, start);
         }
 
         private sealed class Motion
@@ -355,12 +406,14 @@ namespace PackageAnimation
                 _wave.Start(0f);
             }
 
-            internal void Show()
+            internal void Show(Work work)
             {
+                var start = Work.Now;
                 var at = Plan.When.HasLevel() ? Mover.At : Mover.Eased;
                 if (Plan.Repeats == Repeat.Swing) at *= _wave.Swung;
                 if (Plan.Repeats == Repeat.Round) at = _wave.Phase;
                 foreach (var part in Parts) part.Show(at);
+                work.Add(Job.Show, start);
             }
         }
 

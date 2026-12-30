@@ -65,11 +65,14 @@ A new part for an existing building is a small model of your own. It can also ri
 
 Files made for version 0.1 work as before.
 
-Please don't copy the package into your mod. Ask for the Id `LocalAI.PackageAnimation` in your manifest, with version 0.2.0.0 or newer if you use the new reasons or parts.
+Please don't copy the package into your mod. Ask for the Id `LocalAI.PackageAnimation` in your manifest, with version 0.2.0.0 or newer if you use the new reasons or parts, and 0.2.0.2 or newer for a door in a wall.
+
+A door in a wall is a building without an entrance and without an inside. With `"When": "Passing"` it opens for beavers who walk over its ground tiles, also along the wall. Your building must let them walk there; the package never opens or closes the way.
 
 ## How it works
 
 - **Finding the doorway.** Most buildings of the game have a dark opening and no door. The mod reads the building's model, finds that opening near the entrance, and measures where it is, how large, and which way it looks. A door is stretched to fit. This runs only when a mod brings a door file.
+- **Who is at a door.** The mod reads only where a beaver starts, ends and passes a station or a door in a wall on its new path. A beaver on its way to a door that is off the screen is looked at in one of eight frames, and at once when the door comes into view.
 - **One door for each building.** A building with a door of its own gets no second one. When two mods bring a door, the more exact file wins: first the one that names the building, then the one with `WithSpec`, then the higher `Priority`.
 - **Moving.** A part moves only while it is on the screen and at least 1% of the screen's height tall. Otherwise it stands still, and it is in the right place when it comes back into view. Added doors that are too small to see aren't drawn.
 - **High game speed.** Above x3, parts that beavers use keep up with the game: a door is open or shut at once. Parts that go with a working building follow the slower clock of the game's own workshops. All others keep their normal pace. Repeating decorations then move in half of the buildings, with 15 steps a second. When the mod's own work takes more than 2% of a frame, decorations rest first and gauges after them. A line in the part's file (`Pace`) changes its clock.
